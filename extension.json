@@ -7,8 +7,7 @@
   "registration_target": "gufo_nemotron_e4b",
   "depends": [],
   "platforms": [
-    "linux",
-    "windows"
+    "linux"
   ],
   "providers": [
     {
