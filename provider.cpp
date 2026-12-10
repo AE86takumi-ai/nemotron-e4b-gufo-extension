@@ -35,9 +35,5 @@ void nemotron_e4b_provider_register(gufo::ext::Registry& registry) {
       .prompt_driver = &gufo::models::gemma4::RunGemma4Prompt,
       .chat_driver = &gufo::models::gemma4::RunGemma4Chat,
       .sampling_defaults = &gufo::models::gemma4::ProbeSamplingDefaults,
-      .speculative_defaults = {{.backend = "mtp",
-                                .max_draft_tokens = 15,
-                                .min_draft_tokens = 1,
-                                .draft_policy = "calibrated"}},
   });
 }

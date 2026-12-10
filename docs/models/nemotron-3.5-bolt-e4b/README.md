@@ -21,10 +21,10 @@ hf download unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF \
 ```
 
 The file is served by the shared `gemma4` engine: per-layer embeddings and
-KV-shared tail layers run beside the existing 31B/26B-A4B layers. Text
-generation and batched decode are supported; vision, the
-`gemma4-assistant` MTP drafter and cross-request prefix reuse are not. Each
-session keeps its own KV state, and sliding layers use the shared ring.
+KV-shared tail layers run in the E4B-only executor. Text generation and
+batched decode are supported; vision, speculative decoding and cross-request
+prefix reuse are not. Each session keeps its own KV state, and sliding layers
+use the shared ring.
 
 ## What the model does
 

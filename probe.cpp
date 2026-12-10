@@ -7,8 +7,15 @@
 namespace gufo::models::gemma4 {
 
 bool ProbeGemma4Gguf(const core::GgufReader& reader) {
-  return reader.GetMetadataString("general.architecture").value_or("") ==
-         "gemma4";
+  if (reader.GetMetadataString("general.architecture").value_or("") !=
+      "gemma4") {
+    return false;
+  }
+  const auto ple =
+      reader.GetMetadataUint32("gemma4.embedding_length_per_layer_input");
+  const auto name = reader.GetMetadataString("general.name");
+  return ple.value_or(0) != 0 && name.has_value() &&
+         name->find("Nemotron") != std::string::npos;
 }
 
 bool ProbeGemma4(std::string_view model_root) {

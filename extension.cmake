@@ -140,26 +140,6 @@ if(TARGET gufo_nemotron_e4b_text)
   )
 endif()
 
-# The scalar oracle decodes every weight on the fly; unoptimized it is
-# unusable even as an oracle, so it keeps -O2 in every configuration. Only
-# validation targets build it.
-gufo_extension_target(
-  NAME gufo_nemotron_e4b_reference
-  SOURCES
-    reference.cpp
-    vision/reference.cpp
-  LINK_LIBRARIES
-    gufo_nemotron_e4b
-    gufo_ext_runtime
-)
-
-if(TARGET gufo_nemotron_e4b_reference)
-  target_compile_options(gufo_nemotron_e4b_reference PRIVATE -O2)
-  # Without OpenMP its parallel loops silently run on one thread.
-  find_package(OpenMP REQUIRED)
-  target_link_libraries(gufo_nemotron_e4b_reference PRIVATE OpenMP::OpenMP_CXX)
-endif()
-
 # Nemotron 3.5 Bolt E4B reference contracts. The model itself runs on the
 # shared `gemma4` engine above; this target keeps the scalar oracle's tensor
 # map and the pinned template tests independent of the serving path.
@@ -196,9 +176,8 @@ if(TARGET gufo_nemotron_e4b_oracle)
   target_compile_options(gufo_nemotron_e4b_oracle PRIVATE -O2)
 endif()
 
-# Tests. Host contracts need no model; model-backed checks read the GGUF named
-# by GUFO_GEMMA4_MODEL (with GUFO_GEMMA4_MTP_MODEL, GUFO_GEMMA4_MMPROJ) and
-# skip (77) without it. `nemotron_e4b_tests` builds every test binary, so ctest
+# Tests. Host contracts need no model; the E4B checks read the GGUF named
+# by GUFO_GEMMA4_GGUF and skip (77) without it. `nemotron_e4b_tests` builds every test binary, so ctest
 # never runs a stale one.
 if(BUILD_TESTING AND NOT TARGET nemotron_e4b_tests)
   add_custom_target(nemotron_e4b_tests)
@@ -231,43 +210,18 @@ endfunction()
 
 _nemotron_e4b_test(config "cpu"
   SOURCES tests/config_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_test(cycle_trace "cpu;speculative"
-  SOURCES tests/cycle_trace_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_test(draft_policy "cpu;speculative"
-  SOURCES tests/draft_policy_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_test(draft_vocab "cpu;speculative"
-  SOURCES tests/draft_vocab_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
 _nemotron_e4b_test(tokenizer_contract "cpu;tokenization"
   SOURCES tests/tokenizer_contract_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_test(template "cpu;chat_template"
-  SOURCES tests/template_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
 _nemotron_e4b_test(tool_syntax "cpu;tools"
   SOURCES tests/tool_syntax_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_test(vision_prompt "cpu;vision"
-  SOURCES tests/vision_prompt_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
 _nemotron_e4b_test(text_contract "cpu;tools;reasoning;vision"
   SOURCES tests/text_contract_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_test(artifact "cpu;tokenization;chat_template;external-model"
-  SOURCES tests/artifact_test.cpp LINK_LIBRARIES gufo_nemotron_e4b)
 
-foreach(name IN ITEMS attention_ops kernel_ops moe_ops projection_ops)
+foreach(name IN ITEMS attention_ops kernel_ops projection_ops)
   _nemotron_e4b_test(${name} "hip;gpu;gfx1151"
     SOURCES tests/${name}_test.cpp
     LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
 endforeach()
-_nemotron_e4b_test(target "hip;gpu;gfx1151;quality;external-model;slow" MODEL
-  SOURCES tests/target_test.cpp tests/device_headroom_fault.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b_reference gufo_nemotron_e4b gufo_ext_hip
-    ${CMAKE_DL_LIBS})
-_nemotron_e4b_test(continuation "hip;gpu;gfx1151;cache;external-model" MODEL
-  SOURCES tests/continuation_test.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
-_nemotron_e4b_test(vision_encoder "hip;gpu;gfx1151;vision;external-model" MODEL
-  SOURCES tests/vision_encoder_test.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b_reference gufo_nemotron_e4b gufo_ext_hip)
-_nemotron_e4b_test(vision_session "hip;gpu;gfx1151;vision;external-model;slow" MODEL
-  SOURCES tests/vision_session_test.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
 # Nemotron 3.5 Bolt E4B: the shared Gemma 4 engine owns the model; these
 # checks pin its template, reference tensor map and artifact contract.
 _nemotron_e4b_test(e4b_chat_template "cpu;gemma4;e4b;chat_template"
@@ -304,62 +258,5 @@ _nemotron_e4b_test(shared_e4b_forward "hip;gpu;gfx1151;gemma4;e4b;external-model
   LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b_oracle gufo_nemotron_e4b
     gufo_ext_hip)
 
-# The oracle-backed checks run unoptimized references; -O2 as for the oracle.
-set_source_files_properties(
-  "${GUFO_EXTENSION_BUILD_ROOT}/tests/target_test.cpp"
-  "${GUFO_EXTENSION_BUILD_ROOT}/tests/vision_encoder_test.cpp"
-  "${GUFO_EXTENSION_BUILD_ROOT}/tests/reference_probe.cpp"
-  PROPERTIES COMPILE_OPTIONS "-O2")
-if(TARGET nemotron_e4b_continuation_test)
-  # The same run with freed memory overwritten: waiting on a transfer after
-  # its slot is destroyed passes only by reading the settled result.
-  add_test(NAME nemotron-e4b.continuation_perturbed COMMAND nemotron_e4b_continuation_test)
-  set_tests_properties(nemotron-e4b.continuation_perturbed PROPERTIES
-    LABELS "nemotron-e4b;hip;gpu;gfx1151;cache;external-model"
-    SKIP_RETURN_CODE 77 RESOURCE_LOCK nemotron-e4b
-    ENVIRONMENT "MALLOC_PERTURB_=165")
-endif()
-
-# Probes and tools, built on request.
-function(_nemotron_e4b_tool target)
-  cmake_parse_arguments(ARG "" "" "SOURCES;LINK_LIBRARIES" ${ARGN})
-  gufo_extension_target(
-    NAME ${target}
-    SOURCES ${ARG_SOURCES}
-    LINK_LIBRARIES ${ARG_LINK_LIBRARIES} gufo_ext_runtime
-  )
-  if(TARGET ${target})
-    set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-  endif()
-endfunction()
-
-# Offline replay of --draft-trace records through the production draft
-# policy.
-_nemotron_e4b_tool(nemotron_e4b_draft_replay
-  SOURCES tools/draft_replay.cpp LINK_LIBRARIES gufo_nemotron_e4b)
-_nemotron_e4b_tool(nemotron_e4b_reference_probe
-  SOURCES tests/reference_probe.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_reference gufo_nemotron_e4b)
-if(ENGINE_ENABLE_HIP)
-  _nemotron_e4b_tool(nemotron_e4b_vision_probe
-    SOURCES tests/vision_probe.cpp
-    LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b_reference gufo_nemotron_e4b
-      gufo_ext_hip)
-  if(TARGET nemotron_e4b_vision_probe)
-    target_compile_definitions(nemotron_e4b_vision_probe PRIVATE
-      GUFO_GEMMA4_VISION_GPU)
-  endif()
-else()
-  _nemotron_e4b_tool(nemotron_e4b_vision_probe
-    SOURCES tests/vision_probe.cpp
-    LINK_LIBRARIES gufo_nemotron_e4b_reference gufo_nemotron_e4b)
-endif()
-_nemotron_e4b_tool(nemotron_e4b_vision_generate_probe
-  SOURCES tests/vision_generate_probe.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
-_nemotron_e4b_tool(nemotron_e4b_gpu_probe
-  SOURCES tests/gpu_probe.cpp
-  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
-
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
-  DESTINATION share/licenses/gufo/extensions/gemma4)
+  DESTINATION share/licenses/gufo/extensions/nemotron_e4b)

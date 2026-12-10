@@ -9,7 +9,9 @@ Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
 
 This is the standalone `nemotron_e4b` fork of
 [franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension).
-The upstream Gemma 4 engine is credited in [NOTICE](NOTICE).
+The extension advertises only NVIDIA Nemotron 3.5 Bolt E4B; the 31B, 31B QAT
+and 26B-A4B model cards, options and model-backed tests are not part of this
+release. The upstream Gemma 4 engine is credited in [NOTICE](NOTICE).
 
 ### Features
 
@@ -21,9 +23,8 @@ The upstream Gemma 4 engine is credited in [NOTICE](NOTICE).
   tokenizer/template goldens and the batched-decode parity test run alongside
   the existing operator checks; matched llama.cpp controls are in the E4B
   model card. E4B accepts the `prompt`/`chat` sampling and thinking flags and
-  batches decode across 2–8 sessions; it rejects vision and speculative
-  decoding. The upstream engine was validated on v0.35.0 and v0.40.0; this
-  fork is pinned to v0.41.0.
+  batches decode across 2–8 sessions; it is text-only and rejects vision and
+  speculative decoding. The extension is pinned to v0.41.0.
 
 ## 0.2.2 (2026-11-23)
 
