@@ -1,5 +1,5 @@
 #include <chrono>
-#include <gufo/ext/generated/gemma4_constants.hpp>
+#include <gufo/ext/generated/nemotron_e4b_constants.hpp>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/text.hpp>
 #include <memory>
@@ -23,11 +23,11 @@ int RunGemma4Chat(const ext::TextPromptOptions& options,
 
 }  // namespace gufo::models::gemma4
 
-void gemma4_provider_register(gufo::ext::Registry& registry) {
+void nemotron_e4b_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(
-      gufo::ext::generated::extension_gemma4::kProvider_gemma4);
+      gufo::ext::generated::extension_nemotron_e4b::kProvider_nemotron_e4b);
   registry.AddTextProvider({
-      .id = "gemma4",
+      .id = "nemotron-e4b",
       .probe = &gufo::models::gemma4::ProbeGemma4,
       .probe_gguf = &gufo::models::gemma4::ProbeGemma4Gguf,
       .create = &gufo::models::gemma4::CreateGemma4TextRunner,

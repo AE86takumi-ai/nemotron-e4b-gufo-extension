@@ -1,5 +1,5 @@
 {
-  description = "Pinned Gufo source-extension package";
+  description = "Gufo source extension for Nemotron 3.5 Bolt E4B and Gemma 4";
   inputs.gufo.url = "github:gufo-org/gufo";
   outputs = { self, gufo }: {
     packages.x86_64-linux.default = gufo.packages.x86_64-linux.default.override {

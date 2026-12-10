@@ -1,0 +1,16 @@
+# Notice
+
+This extension is a standalone community fork of
+[franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension),
+Copyright (c) 2026 Francesco Moca, used under the MIT license in
+[LICENSE](LICENSE).
+
+The fork adds the `nemotron-e4b` extension identity, the NVIDIA Nemotron 3.5
+Bolt E4B provider, and the E4B qualification evidence. The original Gemma 4
+engine, 31B/26B model support, tests and documentation remain the upstream
+author's work. The fork changes are Copyright (c) 2026 AE86takumi-ai and are
+released under the same MIT license.
+
+The `e4b/` reference renderer and tensor map are adapted from
+[Gufo](https://github.com/gufo-org/gufo), Copyright (c) the Gufo authors, under
+the MIT license in [LICENSES/gufo.txt](LICENSES/gufo.txt).

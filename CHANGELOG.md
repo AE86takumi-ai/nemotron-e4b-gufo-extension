@@ -3,7 +3,13 @@
 Notable user-facing changes are recorded here. Versions follow `version` in
 [extension.json](extension.json).
 
-## Unreleased
+## 0.3.0 (2026-12-10)
+
+Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
+
+This is the standalone `nemotron_e4b` fork of
+[franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension).
+The upstream Gemma 4 engine is credited in [NOTICE](NOTICE).
 
 ### Features
 
@@ -16,8 +22,8 @@ Notable user-facing changes are recorded here. Versions follow `version` in
   the existing operator checks; matched llama.cpp controls are in the E4B
   model card. E4B accepts the `prompt`/`chat` sampling and thinking flags and
   batches decode across 2–8 sessions; it rejects vision and speculative
-  decoding. The extension builds on the v0.40.0 flake pin and current Gufo;
-  v0.35.0 remains compatible.
+  decoding. The upstream engine was validated on v0.35.0 and v0.40.0; this
+  fork is pinned to v0.41.0.
 
 ## 0.2.2 (2026-11-23)
 

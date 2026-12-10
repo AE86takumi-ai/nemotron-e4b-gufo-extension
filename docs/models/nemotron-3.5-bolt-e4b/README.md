@@ -50,6 +50,8 @@ cosine 1.00000 on a 20-token history, and batched decode over four sessions
 matches four serial runs. Thinking-off first-token distributions match
 llama.cpp on 5/5 prompts. See [quality](QUALITY.md).
 
-The module lives in [`e4b/`](../../../e4b/README.md); its source is adapted
-from Gufo's `feat/gemma4-support` branch and keeps Gufo's MIT license
-([LICENSES/gufo.txt](../../../LICENSES/gufo.txt)).
+The module lives in [`e4b/`](../../../e4b/README.md). The shared engine is
+based on
+[franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension)
+and Gufo's `feat/gemma4-support` branch, under the MIT license
+([LICENSES/gufo.txt](../../../LICENSES/gufo.txt)); see [NOTICE](../../../NOTICE).

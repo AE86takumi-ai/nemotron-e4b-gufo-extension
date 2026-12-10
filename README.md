@@ -1,22 +1,30 @@
-# Gemma 4 for Gufo
+# Nemotron 3.5 Bolt E4B and Gemma 4 for Gufo
 
-A [Gufo](https://github.com/gufo-org/gufo) source extension for Google's
-Gemma 4 on Linux x86-64 / Strix Halo `gfx1151`:
+A [Gufo](https://github.com/gufo-org/gufo) source extension for NVIDIA
+Nemotron 3.5 Bolt E4B and Google's Gemma 4 on Linux x86-64 / Strix Halo
+`gfx1151`:
 
+- NVIDIA Nemotron 3.5 Bolt E4B (`UD-Q4_K_XL`; text only)
 - Gemma 4 31B (Unsloth `UD-Q4_K_XL`, `UD-Q8_K_XL`)
 - Gemma 4 31B QAT (Q4_0)
 - Gemma 4 26B-A4B mixture of experts (`UD-Q4_K_XL`, `UD-Q6_K_XL`, `UD-Q8_K_XL`)
-- NVIDIA Nemotron 3.5 Bolt E4B (`UD-Q4_K_XL`; text only)
 
 with `gemma4-assistant` MTP drafting, prompt lookup, the BF16 vision sidecar,
 batched sessions, native tool calls and the shared serving cache. E4B runs
 text autoregressive decoding; vision, MTP and cross-request prefix reuse are
 not supported for it.
 
-Maintainer: Francesco Moca ([@franzmoca](https://github.com/franzmoca)).
+Maintainer: [@AE86takumi-ai](https://github.com/AE86takumi-ai).
+
+This is a standalone community fork of
+[franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension)
+by Francesco Moca. The Gemma 4 engine, 31B/26B support, tests and benchmarks
+are his work; this fork adds the `nemotron_e4b` identity and the E4B
+qualification. The upstream repository is credited under the MIT license; see
+[NOTICE](NOTICE).
 
 Report bugs and regressions in the
-[issues of this repository](https://github.com/franzmoca/gemma4-gufo-extension/issues),
+[issues of this repository](https://github.com/AE86takumi-ai/nemotron-e4b-gufo-extension/issues),
 with the GGUF file name when a model does not load.
 
 ## Features
@@ -71,15 +79,15 @@ in the `pr` tier (two sessions, 32,768 context), 61 pass; `image-detail`
 cache and metrics suites pass at a 65,536 context, apart from
 `cache-pressure` (below).
 
-E4B, on Gufo `9050789a` (extension API 0.3.73, December 7, 2026), ROCm 10.2:
-the template, tokenizer, tensor-map, artifact, shared-forward and batched-decode
-tests pass. The shared executor matches the scalar CPU oracle with logit
-cosine 1.00000 on a 20-token history. The long-history logit check agrees with
-llama.cpp `aa16847d` on top-1 at 32/32 matched positions. Four concurrent
-requests produce 14.9% and 38.4% more output per second than llama.cpp at 2K
-and 12K, with exact greedy token parity against Gufo serial. The extension
-also builds and serves on the v0.40.0 flake pin; v0.35.0 remains compatible.
-See the E4B card.
+E4B, on Gufo v0.41.0, ROCm 10.2: the template, tokenizer, tensor-map, artifact,
+shared-forward and batched-decode tests pass. The shared executor matches the
+scalar CPU oracle with logit cosine 1.00000 on a 20-token history. The
+long-history logit check agrees with llama.cpp `aa16847d` on top-1 at 32/32
+matched positions. The benchmark numbers below were measured on Gufo
+`9050789a`; the flake pins v0.41.0. Four concurrent requests produce 14.9% and
+38.4% more output per second than llama.cpp at 2K and 12K, with exact greedy
+token parity against Gufo serial. The upstream engine was validated on the
+v0.35.0 and v0.40.0 pins; this fork is pinned to v0.41.0. See the E4B card.
 
 ## Known limits
 
@@ -117,15 +125,22 @@ See the E4B card.
 
 ## Build with Gufo
 
-The extension needs extension API 0.3.20 or later (Gufo v0.35.0, which
-requires every text runner to declare a scheduling profile,
-[#1175](https://github.com/gufo-org/gufo/pull/1175)); `flake.lock` pins the
-Gufo revision it was last built and tested with.
+The extension needs extension API 0.3.20 or later. `flake.lock` pins Gufo
+v0.41.0, the revision it was last built and tested with.
+
+As a module, install the repository at a pinned commit:
+
+```sh
+gufo extension install \
+  https://github.com/AE86takumi-ai/nemotron-e4b-gufo-extension@v0.3.0 --yes
+```
+
+Or compile it in:
 
 ```sh
 git clone https://github.com/gufo-org/gufo
 cd gufo
-cmake --preset release -DGUFO_EXTENSION_DIRS=/path/to/gemma4-gufo-extension
+cmake --preset release -DGUFO_EXTENSION_DIRS=/path/to/nemotron-e4b-gufo-extension
 cmake --build --preset release --parallel 4
 ./build/release/gufo diagnose --section extensions
 ```
@@ -148,19 +163,19 @@ The vision sidecar `mmproj-BF16.gguf` is found beside the model, or given with
 
 Each release is tagged `vX.Y.Z` with its notes from
 [CHANGELOG.md](CHANGELOG.md) on the
-[releases page](https://github.com/franzmoca/gemma4-gufo-extension/releases).
+[releases page](https://github.com/AE86takumi-ai/nemotron-e4b-gufo-extension/releases).
 Its `flake.lock` pins the Gufo revision it was validated with, so a flake can
 pin a release, and Renovate can raise the tag:
 
 ```nix
-inputs.gemma4.url = "github:franzmoca/gemma4-gufo-extension/v0.2.1";
-# packages: gemma4.packages.x86_64-linux.default
+inputs.nemotron_e4b.url = "github:AE86takumi-ai/nemotron-e4b-gufo-extension/v0.3.0";
+# packages: nemotron_e4b.packages.x86_64-linux.default
 ```
 
-Leave out `inputs.gemma4.inputs.gufo.follows`: overriding Gufo builds a pair
-the release was not checked with.
+Leave out `inputs.nemotron_e4b.inputs.gufo.follows`: overriding Gufo builds a
+pair the release was not checked with.
 
-A release is one `chore(gemma4): release X.Y.Z` commit on `main` that sets
+A release is one `chore(nemotron-e4b): release X.Y.Z` commit on `main` that sets
 `version` in `extension.json` and moves `Unreleased` in the changelog to
 `## X.Y.Z (YYYY-MM-DD)`, naming the Gufo pin and the extension API it needs.
 After it merges, `git tag -a vX.Y.Z -m X.Y.Z <commit> && git push origin
@@ -179,7 +194,10 @@ skipped without them. The E4B tests in `e4b/tests/` and `tests/` use
 
 ## License
 
-The extension source is MIT licensed ([LICENSE](LICENSE)). Code copied from
+The extension source is MIT licensed ([LICENSE](LICENSE)). The upstream
+Gemma 4 extension
+([franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension))
+is MIT licensed and credited in [NOTICE](NOTICE). Code copied from
 Gufo (`hip/ggml/`, `hip/half_gemm.*`, `mtp_sampling.hpp`, `prompt_lookup.hpp`,
 `vision/resize.*`, `DraftVocab` in `draft_vocab.hpp`, and the `e4b/` renderer
 and reference code) keeps Gufo's MIT license

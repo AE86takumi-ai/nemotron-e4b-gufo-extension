@@ -4,7 +4,8 @@ AMD Strix Halo `gfx1151`, 128 GB unified memory, performance profile, patched
 ROCm 10.2 runtime, 2026-12-07. Gufo `9050789a` with the shared Gemma 4
 extension versus llama.cpp `aa16847d` (build 966), both on
 Unsloth `NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf` at revision
-`b738967d6da3441a7d1c71fcec15e49e32e16ecd`.
+`b738967d6da3441a7d1c71fcec15e49e32e16ecd`. The extension is pinned to Gufo
+v0.41.0; these numbers were measured on `9050789a`.
 
 ## Native kernel control
 
