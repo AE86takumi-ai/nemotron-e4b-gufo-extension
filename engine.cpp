@@ -380,7 +380,8 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
                                  std::uint32_t layer, const float* rows,
                                  std::uint32_t count, hipStream_t stream) {
       Session* session = model->dflash_session_;
-      if (session == nullptr || !session->DflashCapturing() ||
+      const bool single = session != nullptr && session->DflashCapturing();
+      if ((!single && !model->dflash_batch_active_) ||
           layer >= model->dflash_tap_slots_.size()) {
         return;
       }
@@ -451,10 +452,10 @@ std::size_t Model::ResidentBytes() const noexcept {
     const auto& c = dflash().config;
     bytes += (options_.prefill_chunk + rocm::kSplitRows) *
              (c.hidden_size + 2 * c.KvSize()) * sizeof(float);
-    bytes += c.block_size * sizeof(std::uint32_t) +
-             (c.head_dim / 2) * sizeof(float);
-    bytes += (options_.prefill_chunk + rocm::kSplitRows) *
-             c.FeatureWidth() * sizeof(float);
+    bytes +=
+        c.block_size * sizeof(std::uint32_t) + (c.head_dim / 2) * sizeof(float);
+    bytes += (options_.prefill_chunk + rocm::kSplitRows) * c.FeatureWidth() *
+             sizeof(float);
   }
   return bytes;
 }
@@ -732,6 +733,13 @@ void Session::DraftDflash(TokenId anchor, std::uint32_t max_drafts,
   std::vector<std::uint32_t> raw;
   model_->executor_->DraftDflash(*cache_, static_cast<std::uint32_t>(anchor),
                                  Position(), max_drafts, &raw);
+  if (raw.empty() && cache_->dflash != nullptr) {
+    server::Logger::Warn(
+        "gemma4", "event=dflash_draft_empty pos=" + std::to_string(Position()) +
+                      " max=" + std::to_string(max_drafts) +
+                      " valid=" + std::to_string(cache_->dflash->valid) +
+                      " valid_to=" + std::to_string(cache_->dflash->valid_to));
+  }
   drafts->assign(raw.begin(), raw.end());
 }
 
@@ -2171,13 +2179,40 @@ bool Session::EvaluateBatch(std::span<Session* const> sessions,
   }
   auto& executor = *model.executor_;
   std::span<const float> logits;
+  const bool capture =
+      model.HasDflash() && std::ranges::none_of(sessions, [](Session* s) {
+        return !s->Images().empty();
+      });
+  if (capture) {
+    model.dflash_batch_active_ = true;
+    for (Session* s : sessions) {
+      s->SetDflashCapture(true);
+    }
+  }
   try {
     executor.Forward(segments, rows, logit_rows);
     for (std::uint32_t i = 0; i < sessions.size(); ++i) {
       executor.CommitHidden(*sessions[i]->cache_, i);
     }
     logits = executor.ReadLogits(rows.size());
+    if (capture) {
+      const std::size_t feature_width = model.dflash().config.FeatureWidth();
+      for (std::size_t i = 0; i < sessions.size(); ++i) {
+        sessions[i]->DflashInject(model.dflash_features() + i * feature_width,
+                                  segments[i].first_position, 1);
+      }
+      for (Session* s : sessions) {
+        s->SetDflashCapture(false);
+      }
+      model.dflash_batch_active_ = false;
+    }
   } catch (const std::exception& e) {
+    if (capture) {
+      for (Session* s : sessions) {
+        s->SetDflashCapture(false);
+      }
+      model.dflash_batch_active_ = false;
+    }
     for (Session* s : sessions) {
       s->Reset();
     }

@@ -249,6 +249,9 @@ private:
   std::vector<std::uint32_t> dflash_tap_slots_;
   float* dflash_features_{nullptr};
   Session* dflash_session_{nullptr};
+  /// One batched first-token advance is capturing: the tap sink fills the
+  /// feature buffer and EvaluateBatch routes each row to its session.
+  bool dflash_batch_active_{false};
   FifoMutex mutex_;
   /// Calibrated-policy tables shared by every session ([greedy, sampled]
   /// drafts, then their siblings); guarded by mutex_.

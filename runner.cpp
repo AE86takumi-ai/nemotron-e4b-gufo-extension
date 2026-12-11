@@ -349,7 +349,13 @@ public:
 
   [[nodiscard]] std::vector<ext::TextExecutionPlan> SupportedPlans()
       const override {
-    // Up to eight sessions share one forward (decode widths stay exact).
+    // DFlash drafts one block at a time against a session's target cache;
+    // its decode stays serial. The autoregressive path shares one forward
+    // across up to eight sessions (decode widths stay exact).
+    if (model_->HasDflash()) {
+      return {
+          {.kind = ext::TextExecutionPlanKind::kSerial, .physical_width = 1}};
+    }
     std::vector<ext::TextExecutionPlan> plans{
         {.kind = ext::TextExecutionPlanKind::kSerial, .physical_width = 1}};
     for (std::size_t width = 2; width <= 8; ++width) {
@@ -624,8 +630,17 @@ public:
 
   void Advance(ext::TextRunnerState& state,
                TextRunnerToken token) const override {
+    auto& gemma = Get(state);
     std::string error;
-    if (!Get(state).session().Evaluate(EngineToken(token), &error)) {
+    const bool capture = model_->HasDflash() && gemma.images() == nullptr;
+    if (capture) {
+      gemma.session().SetDflashCapture(true);
+    }
+    const bool evaluated = gemma.session().Evaluate(EngineToken(token), &error);
+    if (capture) {
+      gemma.session().SetDflashCapture(false);
+    }
+    if (!evaluated) {
       throw std::runtime_error("Gemma 4 decode failed: " + error);
     }
   }
