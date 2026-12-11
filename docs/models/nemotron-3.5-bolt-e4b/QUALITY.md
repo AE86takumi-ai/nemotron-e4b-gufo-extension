@@ -19,6 +19,10 @@
 - The serving batch primitive matches serial greedy tokens before and after a
   sliding-ring wrap, as lanes finish, and after a snapshot round-trip
   (`nemotron-e4b.batched_decode`).
+- The E4B vision encoder matches the scalar reference stage by stage with the
+  768-hidden E4B tower (`nemotron-e4b.vision_encoder`).
+- Image sessions distinguish two fixture images and keep their spans through
+  snapshots and prefill chunk boundaries (`nemotron-e4b.vision_session`).
 - Root attention, kernel and projection operator tests pass after the
   shared quant-row and tensor-map changes.
 - Thinking-off first-token HTTP distributions match llama-server `8b8662c3`
@@ -31,9 +35,10 @@
   continuation IDs; this comparison does not assume identical free-running
   text across engines.
 
-The quality control uses `/v1/chat/completions` with thinking off. This is a
-text-only model: a bare `/v1/completions` prompt does not carry the chat
-template's BOS and is not a quality control.
+The text quality control uses `/v1/chat/completions` with thinking off. A bare
+`/v1/completions` prompt does not carry the chat template's BOS and is not a
+quality control. Image quality is covered by the encoder and image-session
+tests, not by a first-token comparison.
 
 To check full HTTP token parity at both depths on the pinned artifact:
 

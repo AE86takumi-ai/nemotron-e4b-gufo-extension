@@ -245,10 +245,12 @@ std::vector<float> Reference::Encode(const core::Image& image,
     }
   }
   observe("pooled", pooled);
-  const auto bias = Widen(*weights_.std_bias);
-  const auto scale = Widen(*weights_.std_scale);
-  for (std::size_t i = 0; i < pooled.size(); ++i) {
-    pooled[i] = (pooled[i] - bias[i % kHidden]) * scale[i % kHidden];
+  if (weights_.std_bias != nullptr) {
+    const auto bias = Widen(*weights_.std_bias);
+    const auto scale = Widen(*weights_.std_scale);
+    for (std::size_t i = 0; i < pooled.size(); ++i) {
+      pooled[i] = (pooled[i] - bias[i % kHidden]) * scale[i % kHidden];
+    }
   }
   RmsNorm(pooled.data(), rows, kHidden, {});
   auto embedding = MatMul(*weights_.projection, pooled, rows);

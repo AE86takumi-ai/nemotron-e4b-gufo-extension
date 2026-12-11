@@ -131,10 +131,6 @@ std::shared_ptr<vision::Encoder> LoadVision(const ext::TextPromptOptions& opt,
   if (opt.image_paths.empty() && opt.vision_model_path.empty()) {
     return {};
   }
-  if (model.config().HasPle()) {
-    throw std::invalid_argument(
-        "Nemotron 3.5 Bolt E4B does not support vision");
-  }
   auto encoder = vision::Encoder::Open(opt.model_path, opt.vision_model_path,
                                        model.config().hidden_size);
   if (!encoder) {
@@ -163,22 +159,10 @@ struct Prompt {
 Prompt RenderPrompt(const Model& model, vision::Encoder* encoder,
                     std::span<const ext::ChatMessage> history,
                     const ChatOptions& options, std::uint32_t image_tokens) {
-  if (model.config().HasPle()) {
-    std::string error;
-    const auto rendered =
-        ChatTemplate::RenderNemotron(history, {}, options, &error);
-    if (!rendered) {
-      throw std::runtime_error("Nemotron 3.5 Bolt E4B chat template: " + error);
-    }
-    Prompt prompt;
-    prompt.tokens = model.tokenizer().Encode(rendered->text, false, true,
-                                             rendered->content_spans);
-    return prompt;
-  }
-  auto prepared = std::make_shared<const vision::Prompt>(
-      vision::Prepare(model.tokenizer(), history, {}, options,
-                      encoder != nullptr ? encoder->identity() : "",
-                      model.MaxContext(), image_tokens));
+  auto prepared = std::make_shared<const vision::Prompt>(vision::Prepare(
+      model.tokenizer(), history, {}, options,
+      encoder != nullptr ? encoder->identity() : "", model.MaxContext(),
+      image_tokens, model.config().HasPle()));
   Prompt prompt{prepared->tokens, {}, prepared};
   for (const auto& image : prepared->images) {
     prompt.spans.push_back(

@@ -25,7 +25,7 @@ public:
 
   /// `image` must already be resized (sides multiples of 48). Stages:
   /// "patch" (patch embedding plus positions), "layer<i>" (residual after
-  /// block i), "pooled" (3x3 mean times sqrt(1152)) and "embedding".
+  /// block i), "pooled" (3x3 mean times sqrt(768)) and "embedding".
   [[nodiscard]] std::vector<float> Encode(const core::Image& image,
                                           const Observer& observer = {}) const;
 

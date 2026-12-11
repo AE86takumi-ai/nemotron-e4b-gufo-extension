@@ -87,13 +87,11 @@ struct Prompt {
 
 /// Renders the conversation and expands each image into `<|image>`, its soft
 /// tokens and `<image|>`. Images are decoded and resized here, once.
-[[nodiscard]] Prompt Prepare(const Tokenizer& tokenizer,
-                             std::span<const ext::ChatMessage> messages,
-                             std::span<const ext::ChatTool> tools,
-                             const ChatOptions& options,
-                             std::string_view encoder_identity,
-                             std::uint32_t max_context,
-                             std::uint32_t soft_tokens = kDefaultSoftTokens);
+[[nodiscard]] Prompt Prepare(
+    const Tokenizer& tokenizer, std::span<const ext::ChatMessage> messages,
+    std::span<const ext::ChatTool> tools, const ChatOptions& options,
+    std::string_view encoder_identity, std::uint32_t max_context,
+    std::uint32_t soft_tokens = kDefaultSoftTokens, bool nemotron = false);
 
 }  // namespace gufo::models::gemma4::vision
 

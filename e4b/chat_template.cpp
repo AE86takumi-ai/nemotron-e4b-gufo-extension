@@ -511,7 +511,11 @@ std::optional<std::string> RenderGemma4Chat(
     const std::vector<ChatMessage>& messages,
     const std::vector<ChatTool>& tools, const ChatTemplateOptions& options,
     bool add_generation_prompt, std::string* error,
-    std::vector<ContentSpan>* content_spans) {
+    std::vector<ContentSpan>* content_spans,
+    std::vector<std::size_t>* image_offsets) {
+  if (image_offsets != nullptr) {
+    image_offsets->clear();
+  }
   // Parse tool definitions up front: a template that must raise does so
   // before emitting any tool block.
   std::vector<json::Value> tool_values;
@@ -599,6 +603,19 @@ std::optional<std::string> RenderGemma4Chat(
     std::string captured =
         is_model ? StripThinking(message.content) : Trim(message.content);
 
+    if (!message.image_offsets.empty()) {
+      if (is_model) {
+        return Fail(error, "image parts are not supported on model messages");
+      }
+      std::size_t previous = 0;
+      for (const std::size_t offset : message.image_offsets) {
+        if (offset < previous || offset > message.content.size()) {
+          return Fail(error, "image part offset is outside the message");
+        }
+        previous = offset;
+      }
+    }
+
     if (is_model && !message.tool_calls.empty()) {
       out.AppendContent(captured);
     }
@@ -662,15 +679,39 @@ std::optional<std::string> RenderGemma4Chat(
           }
         }
         AppendToolResponseBlockText(tool_name, follow.content, out);
+        for (std::size_t image = 0; image < follow.image_offsets.size();
+             ++image) {
+          if (image_offsets != nullptr) {
+            image_offsets->push_back(out.text.size());
+          }
+          out += kImagePlaceholder;
+        }
         tool_response_emitted = true;
         prev_message_type = "tool_response";
       }
     }
 
+    bool has_content = false;
     if (!(is_model && !message.tool_calls.empty())) {
-      out.AppendContent(captured);
+      if (message.image_offsets.empty()) {
+        out.AppendContent(captured);
+        has_content = !TrimView(captured).empty();
+      } else {
+        std::size_t cursor = 0;
+        for (const std::size_t offset : message.image_offsets) {
+          out.AppendContent(Trim(std::string_view(message.content)
+                                     .substr(cursor, offset - cursor)));
+          if (image_offsets != nullptr) {
+            image_offsets->push_back(out.text.size());
+          }
+          out += kImagePlaceholder;
+          cursor = offset;
+        }
+        out.AppendContent(
+            Trim(std::string_view(message.content).substr(cursor)));
+        has_content = true;
+      }
     }
-    const bool has_content = !TrimView(captured).empty();
 
     // Next non-tool role after this message.
     std::string next_role;

@@ -87,11 +87,12 @@ public:
       std::vector<std::size_t>* image_offsets = nullptr);
 
   /// Renders the pinned Nemotron 3.5 Bolt E4B template. Its prompt has no
-  /// image placeholders and no stable prefix across requests.
+  /// stable prefix across requests; image parts become `<|image|>` offsets.
   [[nodiscard]] static std::optional<RenderedPrompt> RenderNemotron(
       std::span<const ext::ChatMessage> messages,
       std::span<const ext::ChatTool> tools, const ChatOptions& options,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr,
+      std::vector<std::size_t>* image_offsets = nullptr);
 };
 
 /// Reasoning channel markup produced by the model.

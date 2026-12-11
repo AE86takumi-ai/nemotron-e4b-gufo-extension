@@ -1,7 +1,7 @@
 // HIP vision encoder against the scalar reference on a small synthetic
 // image, after `gufo serve llm`'s load-time Upload: the weights upload once
-// and Encode reuses them. Reads the sidecar named by GUFO_GEMMA4_MMPROJ (31B
-// or 26B-A4B); skips (77) without.
+// and Encode reuses them. Reads the E4B sidecar named by GUFO_GEMMA4_MMPROJ;
+// skips (77) without.
 #include <hip/hip_runtime_api.h>
 
 #include <cmath>
@@ -42,8 +42,8 @@ int main() {
     std::string error;
     const auto reader = gufo::core::GgufReader::OpenFile(path, &error);
     Require(reader != nullptr, error);
-    // The projection width of the target the sidecar belongs to: 5376 for
-    // the 31B, 2816 for the 26B-A4B.
+    // The projection width of the target the sidecar belongs to: 2560 for
+    // the Nemotron E4B.
     const auto width = static_cast<std::uint32_t>(
         reader->GetMetadataUint64("clip.vision.projection_dim").value_or(0));
     const auto weights = vision::Weights::Resolve(*reader, width);

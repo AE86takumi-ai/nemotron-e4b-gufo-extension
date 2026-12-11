@@ -408,7 +408,8 @@ __global__ void StandardizeNorm(const float* pooled, const float* bias,
   const std::size_t base = std::size_t{blockIdx.x} * kHidden;
   float sum = 0;
   for (unsigned j = threadIdx.x; j < kHidden; j += kThreads) {
-    values[j] = (pooled[base + j] - bias[j]) * scale[j];
+    const float value = pooled[base + j];
+    values[j] = bias != nullptr ? (value - bias[j]) * scale[j] : value;
     sum += values[j] * values[j];
   }
   const float factor = rsqrtf(BlockSum(sum, shared) / kHidden + kEps);
@@ -523,8 +524,10 @@ struct Encoder::Impl {
     uploaded_bytes = 0;
     patch = Upload({weights.patch});
     position = Upload({weights.position});
-    std_bias = Upload({weights.std_bias});
-    std_scale = Upload({weights.std_scale});
+    if (weights.std_bias != nullptr) {
+      std_bias = Upload({weights.std_bias});
+      std_scale = Upload({weights.std_scale});
+    }
     projection = UploadHalf({weights.projection});
     layers.clear();
     layers.resize(kLayers);

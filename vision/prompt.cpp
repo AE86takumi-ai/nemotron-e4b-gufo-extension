@@ -93,7 +93,7 @@ Prompt Prepare(const Tokenizer& tokenizer,
                std::span<const ext::ChatMessage> messages,
                std::span<const ext::ChatTool> tools, const ChatOptions& options,
                std::string_view encoder_identity, std::uint32_t max_context,
-               std::uint32_t soft_tokens) {
+               std::uint32_t soft_tokens, bool nemotron) {
   if (!IsSoftTokenBudget(soft_tokens)) {
     throw std::invalid_argument(
         "Gemma 4 image budget must be 70, 140, 280, 560 or 1120 tokens");
@@ -107,7 +107,10 @@ Prompt Prepare(const Tokenizer& tokenizer,
   std::vector<std::size_t> offsets;
   std::string error;
   const auto rendered =
-      ChatTemplate::Render(messages, tools, options, &error, &offsets);
+      nemotron
+          ? ChatTemplate::RenderNemotron(messages, tools, options, &error,
+                                         &offsets)
+          : ChatTemplate::Render(messages, tools, options, &error, &offsets);
   if (!rendered) {
     throw std::invalid_argument("Gemma 4 chat template: " + error);
   }

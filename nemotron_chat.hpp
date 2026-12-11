@@ -19,7 +19,8 @@ namespace gufo::models::gemma4::nemotron {
     std::span<const ext::ChatMessage> messages,
     std::span<const ext::ChatTool> tools, bool enable_thinking,
     bool preserve_thinking, bool add_generation_prompt, std::string* error,
-    std::vector<ContentSpan>* content_spans);
+    std::vector<ContentSpan>* content_spans,
+    std::vector<std::size_t>* image_offsets);
 
 }  // namespace gufo::models::gemma4::nemotron
 

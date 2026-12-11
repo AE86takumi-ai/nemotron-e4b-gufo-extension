@@ -86,7 +86,7 @@ int main() {
     const auto prepare = [&](std::uint32_t seed) {
       return gemma4_test::Prepare(
           *model, encoder, seed, "Which colour fills it? Answer with one word.",
-          kContext, kSoftTokens);
+          kContext, kSoftTokens, model->config().HasPle());
     };
     const auto a = prepare(1);
     const auto b = prepare(2);

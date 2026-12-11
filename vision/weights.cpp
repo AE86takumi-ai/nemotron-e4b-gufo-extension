@@ -67,8 +67,18 @@ Weights Weights::Resolve(const core::GgufReader& reader,
   w.patch = require("v.patch_embd.weight", {16, 16, 3, kHidden}, kF32);
   w.position =
       require("v.position_embd.weight", {kHidden, kPositions, 2}, kF32);
-  w.std_bias = require("v.std_bias", {kHidden}, kF32);
-  w.std_scale = require("v.std_scale", {kHidden}, kF32);
+  const auto optional =
+      [&](const std::string& name, std::vector<std::uint64_t> shape,
+          core::GgmlType type) -> const core::GgufTensorInfo* {
+    return reader.FindTensor(name) == nullptr
+               ? nullptr
+               : require(name, std::move(shape), type);
+  };
+  w.std_bias = optional("v.std_bias", {kHidden}, kF32);
+  w.std_scale = optional("v.std_scale", {kHidden}, kF32);
+  if ((w.std_bias == nullptr) != (w.std_scale == nullptr)) {
+    fail("only one of v.std_bias and v.std_scale");
+  }
   w.projection =
       require("mm.input_projection.weight", {kHidden, output_width}, kBF16);
   for (std::uint32_t l = 0; l < kLayers; ++l) {
@@ -88,11 +98,8 @@ Weights Weights::Resolve(const core::GgufReader& reader,
     L.down = require(p + "ffn_down.weight", {kFfn, kHidden}, kBF16);
     L.ffn_post_norm = require(p + "ffn_post_norm.weight", {kHidden}, kF32);
   }
-  // Clamp scalars (Gemma4ClippableLinear) or biases would change the graph.
-  constexpr std::uint64_t kTensors = 5 + 13 * kLayers;
-  if (reader.GetTensorCount() != kTensors) {
-    fail("unexpected tensors (clipped linears or biases are unsupported)");
-  }
+  // The sidecar also carries audio tensors and clippable-linear min/max
+  // scalars; Resolve binds only the vision tensors it consumes.
   return w;
 }
 

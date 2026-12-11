@@ -176,8 +176,19 @@ if(TARGET gufo_nemotron_e4b_oracle)
   target_compile_options(gufo_nemotron_e4b_oracle PRIVATE -O2)
 endif()
 
-# Tests. Host contracts need no model; the E4B checks read the GGUF named
-# by GUFO_GEMMA4_GGUF and skip (77) without it. `nemotron_e4b_tests` builds every test binary, so ctest
+# CPU reference for the E4B vision tower; the GPU encoder test compares
+# against it stage by stage.
+gufo_extension_target(
+  NAME gufo_nemotron_e4b_vision_reference
+  SOURCES vision/reference.cpp
+  LINK_LIBRARIES gufo_nemotron_e4b gufo_ext_runtime gufo_ext_core)
+if(TARGET gufo_nemotron_e4b_vision_reference)
+  target_compile_options(gufo_nemotron_e4b_vision_reference PRIVATE -O2)
+endif()
+
+# Tests. Host contracts need no model; the E4B checks read GUFO_GEMMA4_GGUF,
+# and the vision checks read GUFO_GEMMA4_MODEL/GUFO_GEMMA4_MMPROJ; they skip
+# (77) without them. `nemotron_e4b_tests` builds every test binary, so ctest
 # never runs a stale one.
 if(BUILD_TESTING AND NOT TARGET nemotron_e4b_tests)
   add_custom_target(nemotron_e4b_tests)
@@ -248,6 +259,14 @@ endif()
 _nemotron_e4b_test(e4b_artifact "cpu;gemma4;e4b;external-model"
   SOURCES e4b/tests/artifact_test.cpp
   LINK_LIBRARIES gufo_nemotron_e4b_model)
+
+_nemotron_e4b_test(vision_encoder "hip;gpu;gfx1151;vision;external-model" MODEL
+  SOURCES tests/vision_encoder_test.cpp
+  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b_vision_reference
+    gufo_nemotron_e4b gufo_ext_hip)
+_nemotron_e4b_test(vision_session "hip;gpu;gfx1151;vision;external-model;slow" MODEL
+  SOURCES tests/vision_session_test.cpp
+  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
 
 _nemotron_e4b_test(batched_decode "hip;gpu;gfx1151;gemma4;e4b;external-model;slow" MODEL
   SOURCES tests/batched_decode_test.cpp

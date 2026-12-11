@@ -11,20 +11,25 @@ every layer and a final logit softcap of 30. Supported artifact:
 
 ```sh
 hf download unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF \
-  NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
+  NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf mmproj-BF16.gguf \
   --local-dir models/nemotron-e4b
 ./build/release/gufo prompt \
   -m models/nemotron-e4b/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
   -p "Explain how a CPU cache works."
+./build/release/gufo prompt \
+  -m models/nemotron-e4b/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
+  --mmproj models/nemotron-e4b/mmproj-BF16.gguf --image picture.png \
+  -p "Which colour fills the image? Answer with one word."
 ./build/release/gufo serve llm \
-  -m models/nemotron-e4b/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf
+  -m models/nemotron-e4b/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
+  --mmproj models/nemotron-e4b/mmproj-BF16.gguf
 ```
 
 The file is served by the shared `gemma4` engine: per-layer embeddings and
-KV-shared tail layers run in the E4B-only executor. Text generation and
-batched decode are supported; vision, speculative decoding and cross-request
-prefix reuse are not. Each session keeps its own KV state, and sliding layers
-use the shared ring.
+KV-shared tail layers run in the E4B-only executor. Text and images are
+supported; image prompts need the matching `mmproj-BF16.gguf` (F16 and Q8_0
+also work). Speculative decoding and cross-request prefix reuse are not. Each
+session keeps its own KV state, and sliding layers use the shared ring.
 
 ## What the model does
 
@@ -47,7 +52,9 @@ See [benchmarks](BENCHMARKS.md) for the workload and native controls.
 Host goldens cover the tokenizer (238 ids), chat template (20 renders) and
 tensor map. The shared executor matches the scalar CPU oracle with logit
 cosine 1.00000 on a 20-token history, and batched decode over four sessions
-matches four serial runs. Thinking-off first-token distributions match
+matches four serial runs. The E4B vision encoder matches its scalar reference
+stage by stage, and image sessions keep their spans through snapshots and
+prefill chunk boundaries. Thinking-off first-token distributions match
 llama.cpp on 5/5 prompts. See [quality](QUALITY.md).
 
 The module lives in [`e4b/`](../../../e4b/README.md). The shared engine is

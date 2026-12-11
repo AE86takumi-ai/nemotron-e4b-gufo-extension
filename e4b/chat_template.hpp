@@ -44,6 +44,8 @@ struct ChatMessage {
   std::string tool_call_id;
   /// Optional display name on a role="tool" response.
   std::string name;
+  /// Byte offsets of image parts in `content`, in order.
+  std::vector<std::size_t> image_offsets;
 };
 
 /// Complete function-tool definition (`{"type":"function","function":{...}}`)
@@ -65,7 +67,8 @@ struct ChatTemplateOptions {
     const std::vector<ChatMessage>& messages,
     const std::vector<ChatTool>& tools, const ChatTemplateOptions& options,
     bool add_generation_prompt, std::string* error,
-    std::vector<ContentSpan>* content_spans = nullptr);
+    std::vector<ContentSpan>* content_spans = nullptr,
+    std::vector<std::size_t>* image_offsets = nullptr);
 
 }  // namespace gufo::models::gemma4::e4b
 

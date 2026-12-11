@@ -3,6 +3,20 @@
 Notable user-facing changes are recorded here. Versions follow `version` in
 [extension.json](extension.json).
 
+## 0.4.0 (2026-12-10)
+
+Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
+
+### Features
+
+* **E4B vision:** the extension accepts the Unsloth `mmproj-BF16.gguf`
+  (F16 and Q8_0 also work) and runs the E4B vision tower on the gfx1151
+  matrix cores. The Nemotron template emits `<|image|>` spans, image prompts
+  keep their identities through snapshots, and prefill chunks never split an
+  image. `--image-tokens` selects 70, 140, 280, 560 or 1120 soft tokens
+  (default 280). The scalar vision reference, the GPU encoder test and the
+  image-session test run with the E4B suite.
+
 ## 0.3.0 (2026-12-10)
 
 Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.

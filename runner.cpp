@@ -748,9 +748,10 @@ private:
       throw std::invalid_argument(
           "image input requires a matching --mmproj BF16 sidecar");
     }
-    auto prompt = std::make_shared<const vision::Prompt>(vision::Prepare(
-        model_->tokenizer(), request.messages, Tools(request), Options(request),
-        vision_->identity(), max_context_, image_tokens_));
+    auto prompt = std::make_shared<const vision::Prompt>(
+        vision::Prepare(model_->tokenizer(), request.messages, Tools(request),
+                        Options(request), vision_->identity(), max_context_,
+                        image_tokens_, model_->config().HasPle()));
     auto context = std::make_shared<ImageContext>();
     context->cache_identity = prompt->cache_identity;
     for (const auto& image : prompt->images) {
@@ -1008,20 +1009,13 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     return nullptr;
   }
   std::shared_ptr<vision::Encoder> vision;
-  if (model->config().HasPle()) {
-    if (!options.vision_model_path.empty()) {
-      SetError(error, "Nemotron 3.5 Bolt E4B does not support vision");
-      return nullptr;
-    }
-  } else {
-    try {
-      vision =
-          vision::Encoder::Open(options.model_path, options.vision_model_path,
-                                model->config().hidden_size);
-    } catch (const std::exception& e) {
-      SetError(error, std::string("Gemma 4 vision sidecar: ") + e.what());
-      return nullptr;
-    }
+  try {
+    vision =
+        vision::Encoder::Open(options.model_path, options.vision_model_path,
+                              model->config().hidden_size);
+  } catch (const std::exception& e) {
+    SetError(error, std::string("Gemma 4 vision sidecar: ") + e.what());
+    return nullptr;
   }
   std::uint32_t max_context = options.max_context;
   if (max_context == 0) {

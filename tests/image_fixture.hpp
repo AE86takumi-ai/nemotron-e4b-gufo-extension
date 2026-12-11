@@ -93,7 +93,8 @@ struct Prepared {
 
 inline Prepared Prepare(const g4::Model& model, vision::Encoder& encoder,
                         std::uint32_t seed, const std::string& question,
-                        std::uint32_t context, std::uint32_t soft_tokens) {
+                        std::uint32_t context, std::uint32_t soft_tokens,
+                        bool nemotron = false) {
   std::vector<gufo::ext::ChatMessage> messages(1);
   messages[0].content =
       "Here is a picture that I generated for a small experiment about "
@@ -103,8 +104,9 @@ inline Prepared Prepare(const g4::Model& model, vision::Encoder& encoder,
       {messages[0].content.find(':') + 1,
        std::make_shared<const std::vector<std::uint8_t>>(Png(seed))});
   Prepared p;
-  p.prompt = vision::Prepare(model.tokenizer(), messages, {}, {},
-                             encoder.identity(), context, soft_tokens);
+  p.prompt =
+      vision::Prepare(model.tokenizer(), messages, {}, {}, encoder.identity(),
+                      context, soft_tokens, nemotron);
   for (const auto& image : p.prompt.images) {
     p.embeddings.push_back(encoder.Encode(image.pixels));
     p.spans.push_back(

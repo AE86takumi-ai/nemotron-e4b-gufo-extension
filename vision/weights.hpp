@@ -7,11 +7,11 @@
 
 namespace gufo::models::gemma4::vision {
 
-inline constexpr std::uint32_t kHidden = 1152;
-inline constexpr std::uint32_t kHeads = 16;
-inline constexpr std::uint32_t kHeadDim = 72;
-inline constexpr std::uint32_t kFfn = 4304;
-inline constexpr std::uint32_t kLayers = 27;
+inline constexpr std::uint32_t kHidden = 768;
+inline constexpr std::uint32_t kHeads = 12;
+inline constexpr std::uint32_t kHeadDim = 64;
+inline constexpr std::uint32_t kFfn = 3072;
+inline constexpr std::uint32_t kLayers = 16;
 /// Rows of each learned position table (x and y).
 inline constexpr std::uint32_t kPositions = 10240;
 inline constexpr float kEps = 1e-6F;
@@ -36,15 +36,15 @@ struct LayerTensors {
 };
 
 /// Validated view of a Gemma 4 `gemma4v` BF16 sidecar. Matrices are BF16
-/// [out][in]; norms, the patch embedding ([1152][3][16][16]), the position
-/// tables ([2][10240][1152]) and the standardization vectors are F32.
+/// [out][in]; norms, the patch embedding ([768][3][16][16]), the position
+/// tables ([2][10240][768]) and the standardization vectors are F32.
 struct Weights {
   std::uint32_t output_width{0};
   const core::GgufTensorInfo* patch{nullptr};
   const core::GgufTensorInfo* position{nullptr};
-  const core::GgufTensorInfo* std_bias{nullptr};
-  const core::GgufTensorInfo* std_scale{nullptr};
-  const core::GgufTensorInfo* projection{nullptr};  ///< [output_width][1152]
+  const core::GgufTensorInfo* std_bias{nullptr};    ///< absent on E4B
+  const core::GgufTensorInfo* std_scale{nullptr};   ///< absent on E4B
+  const core::GgufTensorInfo* projection{nullptr};  ///< [output_width][768]
   std::array<LayerTensors, kLayers> layers{};
 
   /// Throws std::invalid_argument when the sidecar is not a Gemma 4 vision

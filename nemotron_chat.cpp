@@ -58,7 +58,8 @@ std::optional<std::string> RenderChat(
     std::span<const ext::ChatMessage> messages,
     std::span<const ext::ChatTool> tools, bool enable_thinking,
     bool preserve_thinking, bool add_generation_prompt, std::string* error,
-    std::vector<ContentSpan>* content_spans) {
+    std::vector<ContentSpan>* content_spans,
+    std::vector<std::size_t>* image_offsets) {
   std::vector<e4b::ChatMessage> converted;
   converted.reserve(messages.size());
   for (const auto& message : messages) {
@@ -68,6 +69,20 @@ std::optional<std::string> RenderChat(
     out.reasoning_content = message.thought;
     out.tool_call_id = message.tool_call_id;
     out.name = message.name;
+    std::size_t previous = 0;
+    for (const auto& image : message.images) {
+      if ((message.role != ext::ChatRole::kUser &&
+           message.role != ext::ChatRole::kTool) ||
+          image.bytes == nullptr || image.offset < previous ||
+          image.offset > message.content.size()) {
+        if (error != nullptr) {
+          *error = "invalid image part in the Nemotron chat template";
+        }
+        return std::nullopt;
+      }
+      previous = image.offset;
+      out.image_offsets.push_back(image.offset);
+    }
     for (const auto& call : message.tool_calls) {
       e4b::ChatToolCall tool_call;
       tool_call.name = call.name;
@@ -99,7 +114,8 @@ std::optional<std::string> RenderChat(
   options.enable_thinking = enable_thinking;
   options.preserve_thinking = preserve_thinking;
   return e4b::RenderGemma4Chat(converted, converted_tools, options,
-                               add_generation_prompt, error, content_spans);
+                               add_generation_prompt, error, content_spans,
+                               image_offsets);
 }
 
 }  // namespace gufo::models::gemma4::nemotron

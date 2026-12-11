@@ -3,7 +3,7 @@
 A [Gufo](https://github.com/gufo-org/gufo) source extension for NVIDIA
 Nemotron 3.5 Bolt E4B on Linux x86-64 / Strix Halo `gfx1151`:
 
-- NVIDIA Nemotron 3.5 Bolt E4B (`UD-Q4_K_XL`; text only)
+- NVIDIA Nemotron 3.5 Bolt E4B (`UD-Q4_K_XL`; text and images)
 
 The extension is a standalone community fork of
 [franzmoca/gemma4-gufo-extension](https://github.com/franzmoca/gemma4-gufo-extension)
@@ -28,10 +28,11 @@ with the GGUF file name when a model does not load.
 - The E4B path uses per-layer embeddings, KV-shared tail layers and a pruned
   shared tail for single-logit prefill passes.
 
-E4B is text-only here: the extension does not implement vision, speculative
-decoding or cross-request prefix reuse. The model artifacts include
-`mmproj-*` projectors and NVIDIA publishes a DFlash drafter, but neither path
-is wired into this extension yet.
+E4B runs text and images: pass the matching `mmproj-BF16.gguf` (F16 and Q8_0
+also work) with `--mmproj`, or place it beside the target. `--image-tokens`
+selects 70–1120 soft tokens. Speculative decoding, prompt lookup and
+cross-request prefix reuse are not implemented; the model's companion is a
+DFlash drafter, not MTP.
 
 ## Build with Gufo
 
@@ -42,7 +43,7 @@ As a module, install the repository at a pinned tag:
 
 ```sh
 gufo extension install \
-  https://github.com/AE86takumi-ai/nemotron-e4b-gufo-extension@v0.3.0 --yes
+  https://github.com/AE86takumi-ai/nemotron-e4b-gufo-extension@v0.4.0 --yes
 ```
 
 Or compile it in:
@@ -68,11 +69,21 @@ gufo prompt -m NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
 # The capital of France is **Paris**.
 ```
 
-The focused suite passes 13/13 on the same build: the shared E4B forward
-against the scalar CPU oracle (logit cosine 1.00000 on a 20-token history),
-the tokenizer and Nemotron template goldens, the E4B tensor map and artifact
-contract, batched-decode parity across a sliding-ring wrap and snapshot
-restore, and the shared GPU operator tests.
+With the sidecar, image prompts use the same path:
+
+```sh
+gufo prompt -m NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
+  --mmproj mmproj-BF16.gguf --image picture.png \
+  -p "Which colour fills the image? Answer with one word." \
+  --max-tokens 8 --temperature 0 --think off
+```
+
+The focused suite passes 15/15 (13 text + 2 vision) on the same build: the
+shared E4B forward against the scalar CPU oracle (logit cosine 1.00000 on a
+20-token history), the tokenizer and Nemotron template goldens, the E4B
+tensor map and artifact contract, batched-decode parity across a sliding-ring
+wrap and snapshot restore, the shared GPU operator tests, and the E4B vision
+encoder and image-session tests.
 
 Native kernel and HTTP controls against llama.cpp `aa16847d` are in the
 [E4B benchmarks](docs/models/nemotron-3.5-bolt-e4b/BENCHMARKS.md); the
@@ -82,8 +93,8 @@ were measured on Gufo `9050789a`; the extension is pinned to v0.41.0.
 
 ## Known limits
 
-- Text only: the E4B vision projector path is not implemented, and the
-  Nemotron renderer does not emit image spans.
+- Vision needs the matching `mmproj-BF16.gguf` (F16 and Q8_0 also work); it is
+  not loaded automatically unless the sidecar is beside the target.
 - No MTP: there is no E4B `gemma4-assistant` drafter. NVIDIA publishes a DFlash
   drafter for E4B; the extension does not implement that speculative path.
 - No prompt lookup or cross-request prefix reuse for E4B.
@@ -101,7 +112,7 @@ Its `flake.lock` pins the Gufo revision it was validated with, so a flake can
 pin a release:
 
 ```nix
-inputs.nemotron_e4b.url = "github:AE86takumi-ai/nemotron-e4b-gufo-extension/v0.3.0";
+inputs.nemotron_e4b.url = "github:AE86takumi-ai/nemotron-e4b-gufo-extension/v0.4.0";
 # packages: nemotron_e4b.packages.x86_64-linux.default
 ```
 
@@ -120,8 +131,9 @@ for fixes on the same pin.
 ## Tests
 
 Test executables link Gufo's public implementation targets
-(`gufo_ext_core`, `gufo_ext_cache`, `gufo_ext_hip`). The E4B checks read the
-GGUF named by `GUFO_GEMMA4_GGUF` and skip without it; host tests need no model.
+(`gufo_ext_core`, `gufo_ext_cache`, `gufo_ext_hip`). The E4B text checks read
+`GUFO_GEMMA4_GGUF`; the vision checks read `GUFO_GEMMA4_MODEL` and
+`GUFO_GEMMA4_MMPROJ`. Tests skip without their model; host tests need none.
 
 ## License
 

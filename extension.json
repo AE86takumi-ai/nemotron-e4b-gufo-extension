@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "nemotron_e4b",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api_version": ">= 0.3.20",
   "entry": "nemotron_e4b_register",
   "registration_target": "gufo_nemotron_e4b",
@@ -23,17 +23,26 @@
       "entry": "nemotron_e4b_provider_register"
     }
   ],
-  "options": [],
+  "options": [
+    {
+      "name": "--image-tokens",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "nemotron-e4b"
+      ],
+      "help": "Soft tokens per image: 70, 140, 280, 560 or 1120 (default: 280)"
+    }
+  ],
   "targets": {
     "gufo_nemotron_e4b": {
       "requires": []
     },
     "gufo_nemotron_e4b_hip": {
-      "requires": [
-        "hip"
-      ]
-    },
-    "gufo_nemotron_e4b_text": {
       "requires": [
         "hip"
       ]
@@ -48,29 +57,15 @@
         "testing"
       ]
     },
-    "nemotron_e4b_config_test": {
+    "gufo_nemotron_e4b_text": {
       "requires": [
-        "testing"
-      ],
-      "role": "test"
+        "hip"
+      ]
     },
-    "nemotron_e4b_tokenizer_contract_test": {
+    "gufo_nemotron_e4b_vision_reference": {
       "requires": [
         "testing"
-      ],
-      "role": "test"
-    },
-    "nemotron_e4b_tool_syntax_test": {
-      "requires": [
-        "testing"
-      ],
-      "role": "test"
-    },
-    "nemotron_e4b_text_contract_test": {
-      "requires": [
-        "testing"
-      ],
-      "role": "test"
+      ]
     },
     "nemotron_e4b_attention_ops_test": {
       "requires": [
@@ -79,16 +74,21 @@
       ],
       "role": "test"
     },
-    "nemotron_e4b_kernel_ops_test": {
+    "nemotron_e4b_batched_decode_test": {
       "requires": [
         "hip",
         "testing"
       ],
       "role": "test"
     },
-    "nemotron_e4b_projection_ops_test": {
+    "nemotron_e4b_config_test": {
       "requires": [
-        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemotron_e4b_e4b_artifact_test": {
+      "requires": [
         "testing"
       ],
       "role": "test"
@@ -111,8 +111,16 @@
       ],
       "role": "test"
     },
-    "nemotron_e4b_e4b_artifact_test": {
+    "nemotron_e4b_kernel_ops_test": {
       "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemotron_e4b_projection_ops_test": {
+      "requires": [
+        "hip",
         "testing"
       ],
       "role": "test"
@@ -124,7 +132,32 @@
       ],
       "role": "test"
     },
-    "nemotron_e4b_batched_decode_test": {
+    "nemotron_e4b_text_contract_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemotron_e4b_tokenizer_contract_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemotron_e4b_tool_syntax_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemotron_e4b_vision_encoder_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemotron_e4b_vision_session_test": {
       "requires": [
         "hip",
         "testing"

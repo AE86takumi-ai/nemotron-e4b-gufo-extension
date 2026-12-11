@@ -982,11 +982,12 @@ std::optional<RenderedPrompt> ChatTemplate::Render(
 std::optional<RenderedPrompt> ChatTemplate::RenderNemotron(
     std::span<const ext::ChatMessage> messages,
     std::span<const ext::ChatTool> tools, const ChatOptions& options,
-    std::string* error_msg) {
+    std::string* error_msg, std::vector<std::size_t>* image_offsets) {
   RenderedPrompt rendered;
-  auto text = nemotron::RenderChat(
-      messages, tools, options.enable_thinking, options.preserve_thinking,
-      options.add_generation_prompt, error_msg, &rendered.content_spans);
+  auto text = nemotron::RenderChat(messages, tools, options.enable_thinking,
+                                   options.preserve_thinking,
+                                   options.add_generation_prompt, error_msg,
+                                   &rendered.content_spans, image_offsets);
   if (!text) {
     return std::nullopt;
   }
