@@ -294,7 +294,8 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                .multi_token_decode = model_->HasMtp() || prompt_lookup_,
+                .multi_token_decode =
+                    model_->HasMtp() || model_->HasDflash() || prompt_lookup_,
                 .batched_multi_token_decode = model_->HasMtp(),
                 .batched_multi_token_decode_max_width = 8,
                 .prefix_reuse = !model_->config().HasPle(),
@@ -643,6 +644,12 @@ public:
     // Select-and-advance samples Logits(), which only predicts the next
     // token while no emitted token is pending.
     if (!model_->HasMtp()) {
+      if (model_->HasDflash() && max_tokens > 1 && !session.HasPendingToken() &&
+          sampler.config().temperature == 0.0F &&
+          sampler.config().can_use_unmodified_argmax() &&
+          session.Images().empty() && session.DflashReady()) {
+        return DecodeDflash(state, max_tokens, sampler);
+      }
       if (prompt_lookup_ && max_tokens > 1 && !session.HasPendingToken() &&
           sampler.config().temperature == 0.0F && session.Images().empty()) {
         return DecodeLookup(state, max_tokens, sampler);
@@ -763,6 +770,98 @@ public:
         throw std::runtime_error("Gemma 4 prompt lookup rewind failed: " +
                                  error);
       }
+    }
+    return step;
+  }
+
+  [[nodiscard]] ext::TextDecodeStep DecodeDflash(
+      ext::TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler) const {
+    auto& gemma = Get(state);
+    auto& session = gemma.session();
+    auto selection = SelectNext(state, sampler);
+    if (selection.stop) {
+      ext::TextDecodeStep step;
+      step.stop = true;
+      step.terminal_logprobs = std::move(selection.logprobs);
+      return step;
+    }
+    const auto anchor = EngineToken(selection.token);
+    const std::size_t history_size = session.Tokens().size();
+    const std::size_t room = session.ContextSize() > history_size + 1
+                                 ? session.ContextSize() - history_size - 1
+                                 : 0;
+    const std::uint32_t max_drafts = static_cast<std::uint32_t>(
+        std::min<std::size_t>({max_tokens - 1, room, model_->DraftTokens(),
+                               model_->dflash().config.MaxDraftTokens()}));
+    std::vector<TokenId> proposals;
+    if (max_drafts != 0) {
+      session.DraftDflash(anchor, max_drafts, &proposals);
+    }
+    if (proposals.empty()) {
+      std::string error;
+      if (!session.Evaluate(anchor, &error)) {
+        throw std::runtime_error("Gemma 4 decode failed: " + error);
+      }
+      sampler.Accept(selection.token);
+      ext::TextDecodeStep step;
+      step.selections.push_back(std::move(selection));
+      return step;
+    }
+    std::vector<TokenId> eval;
+    eval.reserve(proposals.size() + 1);
+    eval.push_back(anchor);
+    eval.insert(eval.end(), proposals.begin(), proposals.end());
+    session.SetDflashCapture(true);
+    std::vector<float> logits;
+    std::string error;
+    const bool evaluated = session.EvaluateAll(eval, &logits, &error);
+    session.SetDflashCapture(false);
+    if (!evaluated) {
+      throw std::runtime_error("Gemma 4 DFlash verification failed: " + error);
+    }
+    sampler.Accept(selection.token);
+    ext::TextDecodeStep step;
+    step.selections.push_back(std::move(selection));
+    const std::size_t vocab = model_->VocabSize();
+    std::size_t accepted = 0;
+    for (std::size_t i = 0; i < proposals.size(); ++i) {
+      const auto row = std::span<const float>(logits).subspan(i * vocab, vocab);
+      const auto best = std::max_element(row.begin(), row.end());
+      const auto target = static_cast<TokenId>(best - row.begin());
+      if (target != proposals[i]) {
+        break;
+      }
+      if (model_->IsStopToken(proposals[i])) {
+        step.stop = true;
+        break;
+      }
+      sampler.Accept(proposals[i]);
+      step.selections.push_back(
+          {.stop = false,
+           .token = proposals[i],
+           .piece = model_->TokenText(proposals[i]),
+           .logprobs = sampling::CollectLogprobs(row, proposals[i],
+                                                 sampler.config().logprobs)});
+      ++accepted;
+    }
+    step.draft_tokens = proposals.size();
+    step.draft_accepted_tokens = accepted;
+    step.draft_rounds = 1;
+    gemma.ngram_rows().rows += proposals.size() + 1;
+    gemma.ngram_rows().dedup_rows += accepted;
+    if (accepted < proposals.size()) {
+      const auto current = session.Tokens();
+      std::vector<TokenId> keep(
+          current.begin(), current.begin() + static_cast<std::ptrdiff_t>(
+                                                 history_size + 1 + accepted));
+      session.SetDflashCapture(true);
+      session.DflashRewind(static_cast<std::uint32_t>(history_size + accepted));
+      if (!session.Sync(keep, &error)) {
+        session.SetDflashCapture(false);
+        throw std::runtime_error("Gemma 4 DFlash rewind failed: " + error);
+      }
+      session.SetDflashCapture(false);
     }
     return step;
   }
@@ -974,7 +1073,16 @@ private:
       return gemma.Embedding(*vision_, index);
     };
     std::string error;
-    if (!gemma.session().Sync(prefix, spans, embed, &error, lookahead)) {
+    const bool capture = model_->HasDflash() && gemma.images() == nullptr;
+    if (capture) {
+      gemma.session().SetDflashCapture(true);
+    }
+    const bool synced =
+        gemma.session().Sync(prefix, spans, embed, &error, lookahead);
+    if (capture) {
+      gemma.session().SetDflashCapture(false);
+    }
+    if (!synced) {
       gemma.Invalidate();
       throw std::runtime_error("Gemma 4 prefill failed: " + error);
     }
@@ -1107,10 +1215,13 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     const ext::TextRunnerOptions& options, std::string* error) {
   const auto& speculative = options.speculative;
   const bool mtp = speculative.backend == ext::TextSpeculativeBackend::kMtp;
-  if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp) {
+  const bool dflash =
+      speculative.backend == ext::TextSpeculativeBackend::kDFlash;
+  if (speculative.backend != ext::TextSpeculativeBackend::kDisabled && !mtp &&
+      !dflash) {
     SetError(error,
-             "Gemma 4 HTTP models support only MTP speculative decoding "
-             "(--speculative mtp --mtp-model)");
+             "Gemma 4 HTTP models support MTP and DFlash speculative "
+             "decoding (--speculative mtp|dflash2)");
     return nullptr;
   }
   if (mtp && (speculative.draft_model_path.empty() ||
@@ -1119,9 +1230,18 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
              "Gemma 4 MTP requires --mtp-model and a positive draft limit");
     return nullptr;
   }
+  if (dflash && (speculative.draft_model_path.empty() ||
+                 speculative.max_draft_tokens == 0)) {
+    SetError(error,
+             "Gemma 4 DFlash requires --dflash-model and a positive draft "
+             "limit");
+    return nullptr;
+  }
   ModelOptions model_options{
       .max_context = options.max_context,
       .mtp_model_path = mtp ? speculative.draft_model_path : std::string{},
+      .dflash_model_path =
+          dflash ? speculative.draft_model_path : std::string{},
       .draft_tokens = speculative.max_draft_tokens,
       .min_draft_tokens = speculative.min_draft_tokens,
   };
@@ -1162,6 +1282,10 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
   }
   if (mtp != model->HasMtp()) {
     SetError(error, "Gemma 4 MTP requires a model loaded with its drafter");
+    return nullptr;
+  }
+  if (dflash != model->HasDflash()) {
+    SetError(error, "Gemma 4 DFlash requires a model loaded with its drafter");
     return nullptr;
   }
   std::string artifact = options.disk_cache.model_artifact_fingerprint;

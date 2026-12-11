@@ -299,6 +299,7 @@ DeviceModel::~DeviceModel() {
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
     const ModelWeights& weights, const core::GgufReader& reader,
     const DraftWeights* draft, const core::GgufReader* draft_reader,
+    const dflash::DflashWeights* dflash, const core::GgufReader* dflash_reader,
     std::span<const std::int32_t> draft_order, PrefillWeights prefill_weights,
     std::string* error_msg) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
@@ -315,6 +316,17 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
       return nullptr;
     }
     const auto extra = draft_reader->GetMappedRegions();
+    shards.insert(shards.end(), extra.begin(), extra.end());
+  }
+  std::uint32_t dflash_shard_base = static_cast<std::uint32_t>(shards.size());
+  if (dflash != nullptr) {
+    if (dflash_reader == nullptr) {
+      if (error_msg != nullptr) {
+        *error_msg = "DFlash weights require their bound reader";
+      }
+      return nullptr;
+    }
+    const auto extra = dflash_reader->GetMappedRegions();
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   auto stager = hip::WeightUpload::Create(shards, error_msg);
@@ -375,6 +387,31 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
       d.layers.push_back(up.Layer(l));
     }
     m->has_draft_ = true;
+  }
+  if (dflash != nullptr) {
+    up.shard_base = dflash_shard_base;
+    auto& d = m->dflash_;
+    d.config = dflash->config;
+    d.fc = up.Copy(dflash->fc);
+    d.enc_norm = up.Copy(dflash->enc_norm);
+    d.output_norm = up.Copy(dflash->output_norm);
+    d.layers.resize(dflash->layers.size());
+    for (std::size_t i = 0; i < dflash->layers.size(); ++i) {
+      const auto& source = dflash->layers[i];
+      auto& layer = d.layers[i];
+      layer.attn_norm = up.Copy(source.attn_norm);
+      layer.attn_q = up.Copy(source.attn_q);
+      layer.attn_k = up.Copy(source.attn_k);
+      layer.attn_v = up.Copy(source.attn_v);
+      layer.attn_q_norm = up.Copy(source.attn_q_norm);
+      layer.attn_k_norm = up.Copy(source.attn_k_norm);
+      layer.attn_output = up.Copy(source.attn_output);
+      layer.ffn_norm = up.Copy(source.ffn_norm);
+      layer.ffn_gate = up.Copy(source.ffn_gate);
+      layer.ffn_up = up.Copy(source.ffn_up);
+      layer.ffn_down = up.Copy(source.ffn_down);
+    }
+    m->has_dflash_ = true;
   }
   if (!up.ok || !stager->Finish(error_msg)) {
     return nullptr;

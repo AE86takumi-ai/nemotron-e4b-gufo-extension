@@ -206,7 +206,11 @@ void Model::SetTapSink(LayerTapSink sink) {
         sink(layer, rows, count);
       });
 }
-Model::~Model() = default;
+Model::~Model() {
+  if (dflash_features_ != nullptr) {
+    (void)hipFree(dflash_features_);
+  }
+}
 
 std::shared_ptr<Model> Model::Load(const std::string& model_path,
                                    const ModelOptions& options,
@@ -292,6 +296,32 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     }
     m->draft_weights_ = std::make_unique<DraftWeights>(std::move(*draft));
   }
+  if (!options.dflash_model_path.empty()) {
+    if (!m->weights_->config.HasPle()) {
+      Fail(error_msg, "DFlash drafter is supported on Nemotron 3.5 Bolt E4B");
+      return nullptr;
+    }
+    if (m->draft_weights_) {
+      Fail(error_msg, "MTP and DFlash drafters cannot be loaded together");
+      return nullptr;
+    }
+    std::unique_ptr<core::GgufReader> dflash_reader =
+        core::GgufReader::OpenFile(options.dflash_model_path, &error);
+    if (!dflash_reader) {
+      Fail(error_msg, error);
+      return nullptr;
+    }
+    m->dflash_reader_ = std::move(dflash_reader);
+    auto dflash = dflash::DflashWeights::Bind(
+        *m->dflash_reader_, m->weights_->config.hidden_size,
+        m->weights_->config.num_layers, &error);
+    if (!dflash) {
+      Fail(error_msg, "DFlash drafter: " + error);
+      return nullptr;
+    }
+    m->dflash_weights_ =
+        std::make_unique<dflash::DflashWeights>(std::move(*dflash));
+  }
   if (!options.draft_trace_path.empty()) {
     if (!m->draft_weights_) {
       Fail(error_msg, "gemma4 draft trace requires an MTP drafter");
@@ -312,7 +342,8 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
           : std::vector<TokenId>{};
   m->device_ = rocm::DeviceModel::Upload(
       *m->weights_, *m->reader_, m->draft_weights_.get(),
-      m->draft_reader_.get(), draft_order, options.prefill_weights, &error);
+      m->draft_reader_.get(), m->dflash_weights_.get(), m->dflash_reader_.get(),
+      draft_order, options.prefill_weights, &error);
   if (!m->device_) {
     Fail(error_msg, error);
     return nullptr;
@@ -326,6 +357,47 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   } catch (const std::exception& e) {
     Fail(error_msg, e.what());
     return nullptr;
+  }
+  if (m->dflash_weights_) {
+    const auto& c = m->dflash_weights_->config;
+    const std::size_t rows = options.prefill_chunk + rocm::kSplitRows;
+    m->dflash_tap_slots_.assign(m->weights_->config.num_layers, UINT32_MAX);
+    for (std::uint32_t i = 0; i < c.target_layer_count; ++i) {
+      if (c.target_layers[i] >= m->dflash_tap_slots_.size()) {
+        Fail(error_msg, "DFlash target tap exceeds the target layers");
+        return nullptr;
+      }
+      m->dflash_tap_slots_[c.target_layers[i]] = i;
+    }
+    void* features = nullptr;
+    if (hipMalloc(&features, rows * c.FeatureWidth() * sizeof(float)) !=
+        hipSuccess) {
+      Fail(error_msg, "DFlash feature buffer allocation failed");
+      return nullptr;
+    }
+    m->dflash_features_ = static_cast<float*>(features);
+    m->executor_->SetTapSink([model = m.get()](
+                                 std::uint32_t layer, const float* rows,
+                                 std::uint32_t count, hipStream_t stream) {
+      Session* session = model->dflash_session_;
+      if (session == nullptr || !session->DflashCapturing() ||
+          layer >= model->dflash_tap_slots_.size()) {
+        return;
+      }
+      const std::uint32_t slot = model->dflash_tap_slots_[layer];
+      if (slot == UINT32_MAX) {
+        return;
+      }
+      const auto& c = model->dflash().config;
+      const std::size_t hidden = c.hidden_size;
+      if (hipMemcpy2DAsync(model->dflash_features_ + std::size_t{slot} * hidden,
+                           std::size_t{c.FeatureWidth()} * sizeof(float), rows,
+                           hidden * sizeof(float), hidden * sizeof(float),
+                           count, hipMemcpyDeviceToDevice,
+                           stream) != hipSuccess) {
+        throw std::runtime_error("DFlash tap copy failed");
+      }
+    });
   }
   return m;
 }
@@ -368,18 +440,33 @@ const Config& Model::config() const noexcept {
 }
 
 std::size_t Model::ResidentBytes() const noexcept {
-  return device_->resident_bytes() +
-         rocm::Executor::ScratchBytes(
-             config(), HasMtp() ? &draft_weights_->config : nullptr,
-             VocabSize(), device_->max_cols(), device_->max_half_cols(),
-             options_.prefill_chunk + rocm::kSplitRows, options_.max_logit_rows,
-             options_.max_context);
+  std::size_t bytes =
+      device_->resident_bytes() +
+      rocm::Executor::ScratchBytes(
+          config(), HasMtp() ? &draft_weights_->config : nullptr, VocabSize(),
+          device_->max_cols(), device_->max_half_cols(),
+          options_.prefill_chunk + rocm::kSplitRows, options_.max_logit_rows,
+          options_.max_context);
+  if (HasDflash()) {
+    const auto& c = dflash().config;
+    bytes += (options_.prefill_chunk + rocm::kSplitRows) *
+             (c.hidden_size + 2 * c.KvSize()) * sizeof(float);
+    bytes += c.block_size * sizeof(std::uint32_t) +
+             (c.head_dim / 2) * sizeof(float);
+    bytes += (options_.prefill_chunk + rocm::kSplitRows) *
+             c.FeatureWidth() * sizeof(float);
+  }
+  return bytes;
 }
 
 std::size_t Model::SessionBytes(std::uint32_t context) const noexcept {
-  return rocm::Executor::CacheBytes(config(), context, executor_->ring(),
-                                    executor_->key_widths(), VocabSize(),
-                                    executor_->draft_table_bytes());
+  std::size_t bytes = rocm::Executor::CacheBytes(
+      config(), context, executor_->ring(), executor_->key_widths(),
+      VocabSize(), executor_->draft_table_bytes());
+  if (HasDflash()) {
+    bytes += rocm::Executor::DflashCacheBytes(dflash().config);
+  }
+  return bytes;
 }
 
 std::size_t Model::SessionRingSlots() const noexcept {
@@ -415,6 +502,11 @@ void Session::Reset() {
   logits_.clear();
   logits_on_device_ = false;
   valid_ = false;
+  dflash_capture_ = false;
+  if (cache_->dflash != nullptr) {
+    cache_->dflash->valid = false;
+    cache_->dflash->valid_to = 0;
+  }
   // A restored snapshot starts a request without Sync.
   if (model_->options_.draft_calibration == DraftCalibrationScope::kRequest) {
     for (auto& calibration : calibration_) {
@@ -443,6 +535,7 @@ bool Session::Extend(std::size_t begin, std::string* error_msg,
   valid_ = false;
   try {
     std::lock_guard lock(model_->mutex_);
+    model_->dflash_session_ = this;
     std::vector<rocm::ImageRows> rows;
     std::size_t count = 0;
     for (std::size_t start = begin; start < frontier; start += count) {
@@ -534,6 +627,12 @@ bool Session::Extend(std::size_t begin, std::string* error_msg,
       }
       executor.Forward(*cache_, std::span(tokens_).subspan(start, count),
                        static_cast<std::uint32_t>(start), logit_rows, rows);
+      if (dflash_capture_) {
+        const std::uint32_t committed = static_cast<std::uint32_t>(
+            std::min<std::size_t>(count, frontier - start));
+        DflashInject(model_->dflash_features_,
+                     static_cast<std::uint32_t>(start), committed);
+      }
       if (!last) {
         continue;
       }
@@ -553,7 +652,9 @@ bool Session::Extend(std::size_t begin, std::string* error_msg,
         ahead[i].logits = row(1 + i);
       }
     }
+    model_->dflash_session_ = nullptr;
   } catch (const std::exception& e) {
+    model_->dflash_session_ = nullptr;
     tokens_.resize(begin);
     std::erase_if(images_, [&](const ImageSpan& image) {
       return std::size_t{image.offset} + image.rows > begin;
@@ -577,6 +678,61 @@ bool Session::Sync(std::span<const TokenId> prompt, std::string* error_msg) {
 
 void Session::BeginRequest() {
   lookup_.BeginRequest();
+}
+
+bool Session::DflashReady() const noexcept {
+  return cache_->dflash != nullptr && cache_->dflash->valid &&
+         cache_->dflash->valid_to == Position();
+}
+
+bool Session::DflashInject(const float* features, std::uint32_t first_position,
+                           std::uint32_t rows) {
+  if (!model_->HasDflash() || !dflash_capture_ || features == nullptr) {
+    return false;
+  }
+  if (!model_->executor_->InjectDflash(*cache_, features, rows,
+                                       first_position)) {
+    dflash_capture_ = false;
+    if (cache_->dflash != nullptr) {
+      server::Logger::Warn(
+          "gemma4",
+          "event=dflash_inject_failed first=" + std::to_string(first_position) +
+              " rows=" + std::to_string(rows) +
+              " valid=" + std::to_string(cache_->dflash->valid) +
+              " valid_to=" + std::to_string(cache_->dflash->valid_to));
+    }
+    return false;
+  }
+  return true;
+}
+
+bool Session::DflashRewind(std::uint32_t position) {
+  if (!model_->HasDflash() || cache_->dflash == nullptr) {
+    return false;
+  }
+  if (!model_->executor_->RewindDflash(*cache_, position)) {
+    dflash_capture_ = false;
+    return false;
+  }
+  return true;
+}
+
+void Session::DraftDflash(TokenId anchor, std::uint32_t max_drafts,
+                          std::vector<TokenId>* drafts) {
+  if (drafts == nullptr) {
+    return;
+  }
+  drafts->clear();
+  if (!model_->HasDflash()) {
+    return;
+  }
+  if (Position() == 0) {
+    return;
+  }
+  std::vector<std::uint32_t> raw;
+  model_->executor_->DraftDflash(*cache_, static_cast<std::uint32_t>(anchor),
+                                 Position(), max_drafts, &raw);
+  drafts->assign(raw.begin(), raw.end());
 }
 
 bool Session::Sync(std::span<const TokenId> prompt,
@@ -706,6 +862,9 @@ bool Session::Sync(std::span<const TokenId> prompt,
   if (tokens_.size() - common + c.sliding_window > cache_->ring) {
     common = 0;
   }
+  if (model_->HasDflash()) {
+    DflashRewind(static_cast<std::uint32_t>(common));
+  }
   tokens_.assign(prompt.begin(), prompt.end());
   images_.assign(images.begin(), images.end());
   if (!extends) {
@@ -742,6 +901,7 @@ bool Session::EvaluateAll(std::span<const TokenId> tokens,
   pending_.reset();
   try {
     std::lock_guard lock(model_->mutex_);
+    model_->dflash_session_ = this;
     std::vector<std::uint32_t> rows;
     std::vector<float> part;
     for (std::size_t start = 0; start < tokens.size(); start += chunk) {
@@ -754,11 +914,17 @@ bool Session::EvaluateAll(std::span<const TokenId> tokens,
       tokens_.insert(tokens_.end(), tokens.begin() + start,
                      tokens.begin() + start + count);
       executor.Forward(*cache_, tokens.subspan(start, count), first, rows);
+      if (dflash_capture_) {
+        DflashInject(model_->dflash_features_, first,
+                     static_cast<std::uint32_t>(count));
+      }
       executor.CommitHidden(*cache_, static_cast<std::uint32_t>(count - 1));
       executor.CopyLogits(count, &part);
       logits->insert(logits->end(), part.begin(), part.end());
     }
+    model_->dflash_session_ = nullptr;
   } catch (const std::exception& e) {
+    model_->dflash_session_ = nullptr;
     Reset();
     return Fail(error_msg, e.what());
   }

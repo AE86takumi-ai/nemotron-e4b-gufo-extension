@@ -28,8 +28,22 @@ hf download unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF \
 The file is served by the shared `gemma4` engine: per-layer embeddings and
 KV-shared tail layers run in the E4B-only executor. Text and images are
 supported; image prompts need the matching `mmproj-BF16.gguf` (F16 and Q8_0
-also work). Speculative decoding and cross-request prefix reuse are not. Each
-session keeps its own KV state, and sliding layers use the shared ring.
+also work). Greedy prompt lookup and DFlash speculative decoding are supported;
+cross-request prefix reuse is not. Each session keeps its own KV state, and
+sliding layers use the shared ring.
+
+Greedy DFlash uses the optional 381 MiB
+`dflash-NVIDIA-Nemotron-3.5-Bolt-E4B-Q8_0.gguf` drafter:
+
+```sh
+./build/release/gufo serve llm \
+  -m models/nemotron-e4b/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf \
+  --speculative dflash2 \
+  --dflash-model models/nemotron-e4b/dflash-NVIDIA-Nemotron-3.5-Bolt-E4B-Q8_0.gguf
+```
+
+DFlash is greedy-only and text-only; the target verifies every proposal. See
+[DFLASH.md](DFLASH.md) for the block layout, constraints and tests.
 
 ## What the model does
 
@@ -55,7 +69,10 @@ cosine 1.00000 on a 20-token history, and batched decode over four sessions
 matches four serial runs. The E4B vision encoder matches its scalar reference
 stage by stage, and image sessions keep their spans through snapshots and
 prefill chunk boundaries. Thinking-off first-token distributions match
-llama.cpp on 5/5 prompts. See [quality](QUALITY.md).
+llama.cpp on 5/5 prompts. The E4B DFlash drafter binds only the `dflash`
+layout and its first block matches the target's greedy rows
+(`nemotron-e4b.dflash_forward`); `tools/e4b_dflash_check.py` compares serving
+with and without DFlash token for token. See [quality](QUALITY.md).
 
 The module lives in [`e4b/`](../../../e4b/README.md). The shared engine is
 based on

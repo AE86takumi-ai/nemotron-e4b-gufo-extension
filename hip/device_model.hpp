@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "dflash/weights.hpp"
 #include "hip/moe.hpp"
 #include "prefill_weights.hpp"
 #include "weights.hpp"
@@ -59,6 +60,20 @@ struct DeviceDraft {
   std::vector<DeviceLayer> layers;
 };
 
+/// One DFlash block-diffusion layer. The target's token embedding and tied
+/// output head are used; the drafter has no embedding or lm_head of its own.
+struct DeviceDflashLayer {
+  DeviceTensor attn_norm, attn_q, attn_k, attn_v, attn_q_norm, attn_k_norm,
+      attn_output, ffn_norm, ffn_gate, ffn_up, ffn_down;
+};
+
+/// The E4B DFlash drafter resident on the GPU.
+struct DeviceDflash {
+  dflash::DflashConfig config;
+  DeviceTensor fc, enc_norm, output_norm;
+  std::vector<DeviceDflashLayer> layers;
+};
+
 /// The target (and optionally its MTP drafter) resident on the GPU.
 /// Projection formats with a binary16-activation prefill GEMM.
 [[nodiscard]] constexpr bool HalfPrefillFormat(core::GgmlType type) noexcept {
@@ -77,6 +92,8 @@ public:
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const core::GgufReader& reader,
       const DraftWeights* draft, const core::GgufReader* draft_reader,
+      const dflash::DflashWeights* dflash,
+      const core::GgufReader* dflash_reader,
       std::span<const std::int32_t> draft_order, PrefillWeights prefill_weights,
       std::string* error_msg = nullptr);
 
@@ -112,6 +129,8 @@ public:
   }
   [[nodiscard]] bool has_draft() const noexcept { return has_draft_; }
   [[nodiscard]] const DeviceDraft& draft() const noexcept { return draft_; }
+  [[nodiscard]] bool has_dflash() const noexcept { return has_dflash_; }
+  [[nodiscard]] const DeviceDflash& dflash() const noexcept { return dflash_; }
   /// The token of each drafter head row when Upload stored the rows in the
   /// `draft_order` it was given (empty otherwise).
   [[nodiscard]] std::span<const std::int32_t> draft_head_tokens()
@@ -152,6 +171,8 @@ private:
   std::vector<DeviceLayer> layers_;
   bool has_draft_{false};
   DeviceDraft draft_;
+  bool has_dflash_{false};
+  DeviceDflash dflash_;
   std::vector<std::int32_t> draft_head_tokens_;
   std::vector<std::uint32_t> draft_head_rows_;
   std::size_t draft_row_bytes_{0};

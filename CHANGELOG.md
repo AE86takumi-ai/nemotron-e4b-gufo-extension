@@ -20,6 +20,17 @@ Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
   own history and verifies them against the target. It is on by default;
   `--prompt-lookup off` disables it. Batched decoding keeps its one-token
   path. The HTTP check compares the on/off token sequences exactly.
+* **DFlash:** the optional Unsloth
+  `dflash-NVIDIA-Nemotron-3.5-Bolt-E4B-Q8_0.gguf` drafter runs as a
+  five-layer block-diffusion model behind the target's verified proposals
+  (`--speculative dflash2 --dflash-model`). The E4B executor taps the five
+  target layers, keeps a per-session draft context ring, and verifies the
+  block with the target's multi-row forward. Greedy serial serving and
+  `gufo prompt` keep the target's token sequence exactly; sampled, batched
+  and image requests keep the normal path. A restored snapshot re-primes the
+  draft context only after a full prefill. The drafter tensor contract, the
+  block-forward test and the on/off HTTP check are in
+  [docs/models/nemotron-3.5-bolt-e4b/DFLASH.md](docs/models/nemotron-3.5-bolt-e4b/DFLASH.md).
 
 ## 0.3.0 (2026-12-10)
 

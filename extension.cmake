@@ -21,6 +21,7 @@ gufo_extension_target(
     tokenizer.cpp
     tool_syntax.cpp
     e4b/chat_template.cpp
+    dflash/weights.cpp
     vision/prompt.cpp
     vision/resize.cpp
     vision/weights.cpp
@@ -85,6 +86,7 @@ if(TARGET gufo_nemotron_e4b_hip)
   gufo_extension_hip_sources(gufo_nemotron_e4b_hip
     SOURCES
       hip/attention_wmma.hip.cpp
+      hip/dflash.hip.cpp
       hip/gemv.hip.cpp
       hip/moe.hip.cpp
       hip/wmma_gemv.hip.cpp
@@ -259,6 +261,9 @@ endif()
 _nemotron_e4b_test(e4b_artifact "cpu;gemma4;e4b;external-model"
   SOURCES e4b/tests/artifact_test.cpp
   LINK_LIBRARIES gufo_nemotron_e4b_model)
+_nemotron_e4b_test(dflash_weights "cpu;gemma4;e4b;dflash"
+  SOURCES tests/dflash_weights_test.cpp
+  LINK_LIBRARIES gufo_nemotron_e4b)
 
 _nemotron_e4b_test(vision_encoder "hip;gpu;gfx1151;vision;external-model" MODEL
   SOURCES tests/vision_encoder_test.cpp
@@ -276,6 +281,10 @@ _nemotron_e4b_test(shared_e4b_forward "hip;gpu;gfx1151;gemma4;e4b;external-model
   SOURCES tests/shared_e4b_forward_test.cpp
   LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b_oracle gufo_nemotron_e4b
     gufo_ext_hip)
+
+_nemotron_e4b_test(dflash_forward "hip;gpu;gfx1151;gemma4;e4b;dflash;external-model;slow" MODEL
+  SOURCES tests/dflash_forward_test.cpp
+  LINK_LIBRARIES gufo_nemotron_e4b_hip gufo_nemotron_e4b gufo_ext_hip)
 
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
   DESTINATION share/licenses/gufo/extensions/nemotron_e4b)

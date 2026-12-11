@@ -47,6 +47,25 @@ using DraftProposer = std::function<DraftProposal(const MtpCandidateLogits&)>;
 /// token-major binary16 cache; sliding layers keep a ring of `ring` slots,
 /// at least window + the largest forward, so no forward overwrites a key
 /// still inside a live window and rollback only moves the frontier.
+struct DflashCache {
+  ~DflashCache();
+  void* allocation{nullptr};
+  std::size_t bytes{0};
+  /// Slots per layer; the drafter's sliding window.
+  std::uint32_t ring{0};
+  /// Valid context positions [0, valid_to); `valid` is false until a full
+  /// prefill has primed the ring or after a restore.
+  std::uint32_t valid_to{0};
+  bool valid{false};
+  std::vector<std::uint16_t*> k;  ///< Per layer, binary16 [ring][kv_width]
+  std::vector<std::uint16_t*> v;
+  /// Per layer, binary16 [block_size][kv_width]: the current draft block,
+  /// kept out of the ring so its rows never overwrite live context.
+  std::vector<std::uint16_t*> block_k;
+  std::vector<std::uint16_t*> block_v;
+  std::uint32_t block_rows{0};
+};
+
 struct KvCache {
   ~KvCache();
   void* allocation{nullptr};
@@ -68,6 +87,8 @@ struct KvCache {
   /// kDraftTableRows drafter head rows (LoadDraftTable) when the head is
   /// ordered (DeviceModel::draft_head_tokens), else null.
   void* draft_table{nullptr};
+  /// DFlash block-diffusion context ring, when the model loads a drafter.
+  std::unique_ptr<DflashCache> dflash;
   /// Positions [written_from, written_to) span every row Forward and MoveKey
   /// wrote since the owner last reset them (Session's shared snapshot
   /// blocks); a new cache counts as written everywhere.
@@ -183,6 +204,30 @@ public:
   /// Bytes of a cache's draft table (0 when the head is not ordered).
   [[nodiscard]] std::size_t draft_table_bytes() const noexcept;
 
+  /// DFlash: fuses `rows` target-feature rows ([rows][target_taps * hidden],
+  /// the drafter's tap order) and injects their K/V at positions
+  /// [first_position, +rows) into the session's context ring. The first
+  /// injection must start at 0; a gap or rewind invalidates the ring.
+  [[nodiscard]] bool InjectDflash(KvCache& cache, const float* features,
+                                  std::uint32_t rows,
+                                  std::uint32_t first_position);
+  /// Drops the DFlash context past `position`; false when the ring no
+  /// longer holds the row (a later injection cannot continue it).
+  [[nodiscard]] bool RewindDflash(KvCache& cache, std::uint32_t position);
+  /// Runs the block-diffusion drafter after `anchor` at `position` (which
+  /// must be the ring's valid end) and appends up to `max_drafts` greedy
+  /// draft tokens to `drafts`.
+  void DraftDflash(KvCache& cache, std::uint32_t anchor, std::uint32_t position,
+                   std::uint32_t max_drafts,
+                   std::vector<std::uint32_t>* drafts);
+  [[nodiscard]] bool has_dflash() const noexcept { return model_.has_dflash(); }
+  [[nodiscard]] std::uint32_t dflash_block_size() const noexcept {
+    return model_.has_dflash() ? model_.dflash().config.block_size : 0;
+  }
+  /// Bytes of one session's DFlash context ring.
+  [[nodiscard]] static std::size_t DflashCacheBytes(
+      const dflash::DflashConfig& config);
+
   /// One session's chain in DraftChains.
   struct DraftJob {
     KvCache* cache;
@@ -269,6 +314,11 @@ private:
   /// Project for drafter weights, which need not round like any other width.
   void ProjectDraft(const DeviceTensor& w, const float* x, std::uint32_t rows,
                     float* y);
+  /// Project for DFlash weights: the batch-invariant GEMV at block widths,
+  /// the Q8_1 row-order GEMM for a prompt-sized injection chunk (the half
+  /// prefill route is sized for the target's widths).
+  void ProjectDflash(const DeviceTensor& w, const float* x, std::uint32_t rows,
+                     float* y);
   /// Project for binary16 weights: the batch-invariant small-batch GEMV up
   /// to kSplitRows rows, the binary16 WMMA GEMM past that.
   void ProjectHalf(const DeviceTensor& w, const float* x, const void* xq,
@@ -373,6 +423,12 @@ private:
   std::uint32_t* draft_candidate_scratch_{nullptr};
   MtpCandidateLogits* draft_candidates_host_{nullptr};
   std::uint32_t* argmax_host_{nullptr};
+  // DFlash scratch (present with a DFlash drafter).
+  std::uint32_t* dflash_tokens_{nullptr};
+  float* dflash_inv_freq_{nullptr};
+  float* dflash_fused_{nullptr};
+  float* dflash_k_{nullptr};
+  float* dflash_v_{nullptr};
   mutable std::vector<float> logits_host_;
   /// ReadCandidates: workspace, then per-row counts (padded to 256 bytes)
   /// and candidates, which one copy brings to the host.

@@ -26,6 +26,13 @@
 - Greedy prompt lookup keeps the exact serial token sequence: on a repeated
   passage the on/off HTTP runs match token for token, and the on run proposed
   and accepted 52 copies (`tools/e4b_prompt_lookup_check.py`).
+- The E4B DFlash drafter binds only the `dflash` layout (five target taps,
+  no selector or convolution) and its first block matches the target's greedy
+  rows: the chat-prompt test accepts 7/7 proposals
+  (`nemotron-e4b.dflash_forward`). The on/off HTTP check matches 64 greedy
+  tokens token for token with 56/56 proposals accepted
+  (`tools/e4b_dflash_check.py`). No timing is retained from the ComfyUI-busy
+  host.
 - Root attention, kernel and projection operator tests pass after the
   shared quant-row and tensor-map changes.
 - Thinking-off first-token HTTP distributions match llama-server `8b8662c3`
@@ -54,3 +61,11 @@ done
 
 This compares token pieces and their bytes against serial requests and
 requires the server to report a physical batch width of four.
+
+The DFlash check starts the same server twice and compares the greedy token
+sequences, then requires the DFlash run to propose tokens:
+
+```sh
+python3 tools/e4b_dflash_check.py --gufo "$GUFO" \
+  --model "$GUFO_GEMMA4_GGUF" --dflash "$GUFO_GEMMA4_DFLASH"
+```

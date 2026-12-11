@@ -20,6 +20,12 @@ void nemotron_e4b_register(gufo::ext::Registry& registry) {
       .prompt_driver = nullptr,
       .chat_driver = nullptr,
       .sampling_defaults = &gufo::models::gemma4::ProbeSamplingDefaults,
+      .speculative_defaults =
+          {
+              {.backend = "dflash2",
+               .max_draft_tokens = 7,
+               .min_draft_tokens = 1},
+          },
   });
 #else
   (void)registry;

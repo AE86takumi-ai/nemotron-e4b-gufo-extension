@@ -17,6 +17,7 @@
 
 #include "config.hpp"
 #include "cycle_trace.hpp"
+#include "dflash/weights.hpp"
 #include "draft_policy.hpp"
 #include "draft_vocab.hpp"
 #include "mtp_sampling.hpp"
@@ -56,6 +57,8 @@ struct ModelOptions {
   std::uint32_t max_logit_rows = 64;
   /// Optional `gemma4-assistant` MTP drafter; empty leaves speculation off.
   std::string mtp_model_path;
+  /// Optional DFlash block-diffusion drafter (E4B); empty leaves it off.
+  std::string dflash_model_path;
   /// Draft tokens per cycle (at most rocm::kMaxDraftTokens).
   std::uint32_t draft_tokens = kDefaultDraftTokens;
   /// How many of them a cycle verifies.
@@ -203,12 +206,23 @@ public:
   [[nodiscard]] bool HasMtp() const noexcept {
     return draft_weights_ != nullptr;
   }
+  [[nodiscard]] bool HasDflash() const noexcept {
+    return dflash_weights_ != nullptr;
+  }
+  [[nodiscard]] const dflash::DflashWeights& dflash() const noexcept {
+    return *dflash_weights_;
+  }
   /// After each layer of every forward, `rows` points at that layer's
   /// residual rows on the device ([count][hidden], complete when called):
   /// the target features a DFlash drafter reads. For tools; unset in serving.
   using LayerTapSink = std::function<void(
       std::uint32_t layer, const float* rows, std::uint32_t count)>;
   void SetTapSink(LayerTapSink sink);
+  /// Device buffer the DFlash tap sink fills, [max forward rows][target taps
+  /// * hidden] in the drafter's fc order. Null without a DFlash drafter.
+  [[nodiscard]] const float* dflash_features() const noexcept {
+    return dflash_features_;
+  }
   [[nodiscard]] std::uint32_t DraftTokens() const noexcept {
     return options_.draft_tokens;
   }
@@ -224,9 +238,17 @@ private:
   std::unique_ptr<ModelWeights> weights_;
   std::shared_ptr<core::GgufReader> draft_reader_;
   std::unique_ptr<DraftWeights> draft_weights_;
+  std::shared_ptr<core::GgufReader> dflash_reader_;
+  std::unique_ptr<dflash::DflashWeights> dflash_weights_;
   std::unique_ptr<Tokenizer> tokenizer_;
   std::unique_ptr<rocm::DeviceModel> device_;
   std::unique_ptr<rocm::Executor> executor_;
+  /// DFlash: target layer -> fc tap slot (UINT32_MAX for other layers), the
+  /// device feature buffer, and the session whose forward is capturing
+  /// (guarded by mutex_).
+  std::vector<std::uint32_t> dflash_tap_slots_;
+  float* dflash_features_{nullptr};
+  Session* dflash_session_{nullptr};
   FifoMutex mutex_;
   /// Calibrated-policy tables shared by every session ([greedy, sampled]
   /// drafts, then their siblings); guarded by mutex_.
@@ -255,6 +277,26 @@ public:
   /// Starts a request on the current context (Sync does this too): prompt
   /// lookup forgets the previous request's copy and skips its first step.
   void BeginRequest();
+  /// DFlash context capture: while on, target forwards copy the drafter's
+  /// target taps into the model's feature buffer and extend the context.
+  void SetDflashCapture(bool on) noexcept { dflash_capture_ = on; }
+  [[nodiscard]] bool DflashCapturing() const noexcept {
+    return dflash_capture_;
+  }
+  /// True when the DFlash context is primed up to the current frontier.
+  [[nodiscard]] bool DflashReady() const noexcept;
+  /// Extends the DFlash context with captured target taps. False (and DFlash
+  /// capture off) when the rows do not continue the context.
+  [[nodiscard]] bool DflashInject(const float* features,
+                                  std::uint32_t first_position,
+                                  std::uint32_t rows);
+  /// Drops the DFlash context past `position`; false when the ring no longer
+  /// holds it (DFlash capture turns off).
+  [[nodiscard]] bool DflashRewind(std::uint32_t position);
+  /// Runs the block-diffusion drafter after `anchor` at the current frontier
+  /// and appends up to `max_drafts` greedy tokens.
+  void DraftDflash(TokenId anchor, std::uint32_t max_drafts,
+                   std::vector<TokenId>* drafts);
   /// Sync with images: `images` (ordered, each followed by a text token)
   /// take their rows from `embed`. Reuse stops at the first image whose
   /// identity or placement changed, and an image is always evaluated whole.
@@ -472,6 +514,8 @@ private:
   std::unique_ptr<rocm::KvCache> cache_;
   std::vector<TokenId> tokens_;
   std::vector<ImageSpan> images_;
+  /// DFlash capture is armed for this request's target forwards.
+  bool dflash_capture_{false};
   /// Prompt-lookup index over tokens_; cleared whenever tokens_ is rewritten
   /// rather than appended to.
   lookup::PromptLookup<> lookup_;

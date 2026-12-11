@@ -94,16 +94,22 @@ std::shared_ptr<Model> LoadModel(const ext::TextPromptOptions& opt,
     return nullptr;
   }
   const bool mtp = opt.speculative_backend == "mtp";
-  if (!opt.speculative_backend.empty() && !mtp) {
-    std::cerr << "Gemma 4 supports only --speculative mtp\n";
+  const bool dflash = opt.speculative_backend == "dflash2";
+  if (!opt.speculative_backend.empty() && !mtp && !dflash) {
+    std::cerr << "Gemma 4 supports only --speculative mtp|dflash2\n";
     return nullptr;
   }
   if (mtp && opt.mtp_model_path.empty()) {
     std::cerr << "--speculative mtp requires --mtp-model\n";
     return nullptr;
   }
+  if (dflash && opt.dflash_model_path.empty()) {
+    std::cerr << "--speculative dflash2 requires --dflash-model\n";
+    return nullptr;
+  }
   ModelOptions options{.max_context = kDefaultContext,
                        .mtp_model_path = mtp ? opt.mtp_model_path : "",
+                       .dflash_model_path = dflash ? opt.dflash_model_path : "",
                        .draft_tokens = opt.draft_tokens,
                        .min_draft_tokens = opt.min_draft_tokens};
   try {
@@ -171,6 +177,85 @@ Prompt RenderPrompt(const Model& model, vision::Encoder* encoder,
   return prompt;
 }
 
+/// One greedy DFlash cycle for the CLI: samples the anchor, drafts, verifies
+/// with one target forward and emits the accepted prefix. Returns false only
+/// on a model error; the caller checks the DFlash conditions first.
+bool DflashStep(Model& model, Session& session, sampling::SamplerState& sampler,
+                std::size_t max_tokens, Session::DecodeResult* step,
+                std::string* error) {
+  step->tokens.clear();
+  step->logprobs.clear();
+  step->stop = false;
+  const auto logits = session.Logits();
+  if (logits.empty()) {
+    *error = "no logits to draft from";
+    return false;
+  }
+  const auto anchor = static_cast<TokenId>(sampler.Sample(logits));
+  sampler.Accept(anchor);
+  step->tokens.push_back(anchor);
+  if (model.IsStopToken(anchor)) {
+    step->stop = true;
+    return true;
+  }
+  const std::size_t history_size = session.Tokens().size();
+  const std::size_t room = session.ContextSize() > history_size + 1
+                               ? session.ContextSize() - history_size - 1
+                               : 0;
+  const std::uint32_t max_drafts = static_cast<std::uint32_t>(
+      std::min<std::size_t>({max_tokens - 1, room, model.DraftTokens(),
+                             model.dflash().config.MaxDraftTokens()}));
+  std::vector<TokenId> proposals;
+  if (max_drafts != 0) {
+    session.DraftDflash(anchor, max_drafts, &proposals);
+  }
+  if (proposals.empty()) {
+    return session.Evaluate(anchor, error);
+  }
+  std::vector<TokenId> eval;
+  eval.reserve(proposals.size() + 1);
+  eval.push_back(anchor);
+  eval.insert(eval.end(), proposals.begin(), proposals.end());
+  session.SetDflashCapture(true);
+  std::vector<float> verified;
+  const bool evaluated = session.EvaluateAll(eval, &verified, error);
+  session.SetDflashCapture(false);
+  if (!evaluated) {
+    return false;
+  }
+  const std::size_t vocab = model.VocabSize();
+  std::size_t accepted = 0;
+  for (std::size_t i = 0; i < proposals.size(); ++i) {
+    const auto row = std::span<const float>(verified).subspan(i * vocab, vocab);
+    const auto best = std::max_element(row.begin(), row.end());
+    if (static_cast<TokenId>(best - row.begin()) != proposals[i]) {
+      break;
+    }
+    if (model.IsStopToken(proposals[i])) {
+      step->stop = true;
+      break;
+    }
+    sampler.Accept(proposals[i]);
+    step->tokens.push_back(proposals[i]);
+    ++accepted;
+  }
+  if (!step->stop && accepted < proposals.size()) {
+    const auto current = session.Tokens();
+    std::vector<TokenId> keep(
+        current.begin(), current.begin() + static_cast<std::ptrdiff_t>(
+                                               history_size + 1 + accepted));
+    session.SetDflashCapture(true);
+    (void)session.DflashRewind(
+        static_cast<std::uint32_t>(history_size + accepted));
+    const bool synced = session.Sync(keep, error);
+    session.SetDflashCapture(false);
+    if (!synced) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Generates one reply after `prompt`; `reply` receives the decoded text.
 int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
              vision::Encoder* encoder, const Prompt& input,
@@ -196,7 +281,15 @@ int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
     }
     return embedding->data();
   };
-  if (!session.Sync(prompt, input.spans, embed, &error)) {
+  const bool dflash_capture = model.HasDflash() && input.spans.empty();
+  if (dflash_capture) {
+    session.SetDflashCapture(true);
+  }
+  const bool synced = session.Sync(prompt, input.spans, embed, &error);
+  if (dflash_capture) {
+    session.SetDflashCapture(false);
+  }
+  if (!synced) {
     std::cerr << "Gemma 4 prefill failed: " << error << '\n';
     return 1;
   }
@@ -214,8 +307,17 @@ int Generate(const ext::TextPromptOptions& opt, Model& model, Session& session,
   bool stop = false;
   while (generated < opt.max_tokens && !stop) {
     Session::DecodeResult step;
-    if (!session.DecodeStep(opt.max_tokens - generated, sampler, &step,
-                            &error)) {
+    const bool dflash = model.HasDflash() && opt.sampling.temperature == 0 &&
+                        !session.HasPendingToken() && session.DflashReady() &&
+                        session.Images().empty();
+    if (dflash) {
+      if (!DflashStep(model, session, sampler, opt.max_tokens - generated,
+                      &step, &error)) {
+        std::cerr << "\nGemma 4 DFlash decode failed: " << error << '\n';
+        return 1;
+      }
+    } else if (!session.DecodeStep(opt.max_tokens - generated, sampler, &step,
+                                   &error)) {
       std::cerr << "\nGemma 4 decode failed: " << error << '\n';
       return 1;
     }

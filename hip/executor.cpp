@@ -15,6 +15,7 @@
 
 #include "continuation_hooks.hpp"
 #include "draft_vocab.hpp"
+#include "hip/dflash.hpp"
 #include "hip/gemv.hpp"
 #include "hip/ggml/gemm.hpp"
 #include "hip/ggml/token.hpp"
@@ -194,6 +195,12 @@ KvCache::~KvCache() {
   }
 }
 
+DflashCache::~DflashCache() {
+  if (allocation != nullptr) {
+    hip::LogCleanupError(hipFree(allocation));
+  }
+}
+
 std::uint32_t RingSlots(const Config& config, std::uint32_t max_rows) noexcept {
   const std::uint32_t slots = config.sliding_window + max_rows;
   return (slots + 255U) / 256U * 256U;
@@ -235,6 +242,14 @@ std::size_t Executor::draft_table_bytes() const noexcept {
   return model_.draft_head_tokens().empty()
              ? 0
              : std::size_t{kDraftTableRows} * model_.draft_row_bytes();
+}
+
+std::size_t Executor::DflashCacheBytes(const dflash::DflashConfig& config) {
+  const std::size_t ring_row = AlignUp(std::size_t{config.sliding_window} *
+                                       config.KvSize() * sizeof(std::uint16_t));
+  const std::size_t block_row = AlignUp(
+      std::size_t{config.block_size} * config.KvSize() * sizeof(std::uint16_t));
+  return std::size_t{config.num_layers} * (ring_row + block_row) * 2;
 }
 
 std::vector<std::uint32_t> Executor::KeyWidths(const DeviceModel& model) {
@@ -382,6 +397,35 @@ Executor::Executor(const DeviceModel& model, std::uint32_t max_rows,
                               kMaxCandidateExtra * sizeof(std::uint32_t),
                               hipHostRegisterDefault));
   }
+  if (model.has_dflash()) {
+    const auto& c = model.dflash().config;
+    if (c.head_dim != 128 || c.block_size < 2) {
+      throw std::invalid_argument("DFlash drafter head width or block size");
+    }
+    HIP_CHECK(hip::AllocateDevice(
+        reinterpret_cast<void**>(&dflash_fused_),
+        std::size_t{max_rows} * c.hidden_size * sizeof(float)));
+    HIP_CHECK(hip::AllocateDevice(
+        reinterpret_cast<void**>(&dflash_k_),
+        std::size_t{max_rows} * c.KvSize() * sizeof(float)));
+    HIP_CHECK(hip::AllocateDevice(
+        reinterpret_cast<void**>(&dflash_v_),
+        std::size_t{max_rows} * c.KvSize() * sizeof(float)));
+    HIP_CHECK(
+        hip::AllocateDevice(reinterpret_cast<void**>(&dflash_tokens_),
+                            std::size_t{c.block_size} * sizeof(std::uint32_t)));
+    HIP_CHECK(hip::AllocateDevice(reinterpret_cast<void**>(&dflash_inv_freq_),
+                                  std::size_t{c.head_dim / 2} * sizeof(float)));
+    std::vector<float> inv_freq(c.head_dim / 2);
+    for (std::uint32_t i = 0; i < inv_freq.size(); ++i) {
+      inv_freq[i] = static_cast<float>(std::pow(
+          static_cast<double>(c.rope_theta),
+          -2.0 * static_cast<double>(i) / static_cast<double>(c.head_dim)));
+    }
+    HIP_CHECK(hipMemcpy(dflash_inv_freq_, inv_freq.data(),
+                        inv_freq.size() * sizeof(float),
+                        hipMemcpyHostToDevice));
+  }
 }
 
 Executor::~Executor() {
@@ -394,6 +438,21 @@ Executor::~Executor() {
   }
   if (candidate_scratch_ != nullptr) {
     hip::LogCleanupError(hipFree(candidate_scratch_));
+  }
+  if (dflash_fused_ != nullptr) {
+    hip::LogCleanupError(hipFree(dflash_fused_));
+  }
+  if (dflash_k_ != nullptr) {
+    hip::LogCleanupError(hipFree(dflash_k_));
+  }
+  if (dflash_v_ != nullptr) {
+    hip::LogCleanupError(hipFree(dflash_v_));
+  }
+  if (dflash_tokens_ != nullptr) {
+    hip::LogCleanupError(hipFree(dflash_tokens_));
+  }
+  if (dflash_inv_freq_ != nullptr) {
+    hip::LogCleanupError(hipFree(dflash_inv_freq_));
   }
   if (argmax_host_ != nullptr) {
     hip::LogCleanupError(hipHostFree(argmax_host_));
@@ -473,6 +532,41 @@ std::unique_ptr<KvCache> Executor::CreateCache(std::uint32_t max_context,
   at += AlignUp(std::size_t{model_.vocab_size()} * sizeof(float));
   if (draft_table_bytes() != 0) {
     cache->draft_table = at;
+  }
+  if (model_.has_dflash()) {
+    const auto& dc = model_.dflash().config;
+    auto dflash = std::make_unique<DflashCache>();
+    dflash->bytes = DflashCacheBytes(dc);
+    if (hip::AllocateDevice(&dflash->allocation, dflash->bytes) != hipSuccess) {
+      if (error_msg != nullptr) {
+        *error_msg = "DFlash context allocation failed (" +
+                     std::to_string(dflash->bytes) + " bytes)";
+      }
+      return nullptr;
+    }
+    auto* dflash_at = static_cast<std::uint8_t*>(dflash->allocation);
+    const std::size_t ring_bytes = AlignUp(std::size_t{dc.sliding_window} *
+                                           dc.KvSize() * sizeof(std::uint16_t));
+    const std::size_t block_bytes = AlignUp(
+        std::size_t{dc.block_size} * dc.KvSize() * sizeof(std::uint16_t));
+    dflash->ring = dc.sliding_window;
+    dflash->block_rows = dc.block_size;
+    dflash->k.resize(dc.num_layers);
+    dflash->v.resize(dc.num_layers);
+    dflash->block_k.resize(dc.num_layers);
+    dflash->block_v.resize(dc.num_layers);
+    for (std::uint32_t l = 0; l < dc.num_layers; ++l) {
+      dflash->k[l] = reinterpret_cast<std::uint16_t*>(dflash_at);
+      dflash_at += ring_bytes;
+      dflash->v[l] = reinterpret_cast<std::uint16_t*>(dflash_at);
+      dflash_at += ring_bytes;
+      dflash->block_k[l] = reinterpret_cast<std::uint16_t*>(dflash_at);
+      dflash_at += block_bytes;
+      dflash->block_v[l] = reinterpret_cast<std::uint16_t*>(dflash_at);
+      dflash_at += block_bytes;
+    }
+    cache->bytes += dflash->bytes;
+    cache->dflash = std::move(dflash);
   }
   return cache;
 }
@@ -723,6 +817,21 @@ void Executor::ProjectDraft(const DeviceTensor& w, const float* x,
         LaunchKQuantGemv(*format, w.data, x, y, w.rows, w.cols, stream_)) {
       return;
     }
+  }
+  Project(w, x, nullptr, rows, y);
+}
+
+void Executor::ProjectDflash(const DeviceTensor& w, const float* x,
+                             std::uint32_t rows, float* y) {
+  // The DFlash fc is wider than any target projection, and the target's
+  // binary16 prefill staging is sized for the target widths. At block widths
+  // the batch-invariant GEMV already serves every shape; an injection chunk
+  // takes the Q8_1 row-order GEMM on its own staging.
+  if (rows > kSplitRows) {
+    ggml::LaunchQuantizeActivationQ8_1FromFp32(x, q8_, rows, w.cols, stream_);
+    ggml::LaunchBatchedQuantGEMMPreQuantized(w.type, w.data, q8_, y, rows,
+                                             w.rows, w.cols, stream_);
+    return;
   }
   Project(w, x, nullptr, rows, y);
 }
@@ -1832,6 +1941,144 @@ void Executor::DraftChains(std::span<DraftJob> jobs) {
                              n * sizeof(std::int32_t), hipMemcpyHostToDevice,
                              stream_));
     ProjectDraft(dm.post_projection, draft_h_, n, draft_next_);
+  }
+}
+
+bool Executor::InjectDflash(KvCache& cache, const float* features,
+                            std::uint32_t rows, std::uint32_t first_position) {
+  if (!model_.has_dflash() || cache.dflash == nullptr || rows == 0 ||
+      rows > max_rows_ || features == nullptr) {
+    return false;
+  }
+  DflashCache& d = *cache.dflash;
+  const DeviceDflash& w = model_.dflash();
+  const auto& c = w.config;
+  if (c.head_dim != 128 || c.block_size < 2) {
+    return false;
+  }
+  if (!d.valid) {
+    if (first_position != 0) {
+      return false;
+    }
+  } else if (first_position != d.valid_to) {
+    return false;
+  }
+  for (std::uint32_t start = 0; start < rows; start += kSplitRows) {
+    const std::uint32_t count =
+        std::min<std::uint32_t>(kSplitRows, rows - start);
+    const float* chunk =
+        features + static_cast<std::size_t>(start) * c.FeatureWidth();
+    Project(w.fc, chunk, nullptr, count, dflash_fused_);
+    RmsNorm(dflash_fused_, w.enc_norm.f32(), dflash_fused_, count,
+            c.hidden_size, c.rms_eps, stream_);
+    for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+      const DeviceDflashLayer& layer = w.layers[l];
+      Project(layer.attn_k, dflash_fused_, nullptr, count, dflash_k_);
+      Project(layer.attn_v, dflash_fused_, nullptr, count, dflash_v_);
+      DflashKVPost(dflash_k_, dflash_v_, layer.attn_k_norm.f32(),
+                   dflash_inv_freq_, d.k[l], d.v[l], count, c.num_kv_heads,
+                   c.head_dim, first_position + start, d.ring, c.rms_eps, false,
+                   stream_);
+    }
+  }
+  d.valid_to = first_position + rows;
+  d.valid = true;
+  return true;
+}
+
+bool Executor::RewindDflash(KvCache& cache, std::uint32_t position) {
+  if (!model_.has_dflash() || cache.dflash == nullptr) {
+    return false;
+  }
+  DflashCache& d = *cache.dflash;
+  if (!d.valid) {
+    // A fresh context can start at zero; a later start cannot be primed.
+    return position == 0;
+  }
+  if (position > d.valid_to) {
+    return false;
+  }
+  if (position + d.ring < d.valid_to) {
+    d.valid = false;
+    d.valid_to = 0;
+    return false;
+  }
+  d.valid_to = position;
+  return true;
+}
+
+void Executor::DraftDflash(KvCache& cache, std::uint32_t anchor,
+                           std::uint32_t position, std::uint32_t max_drafts,
+                           std::vector<std::uint32_t>* drafts) {
+  if (drafts == nullptr) {
+    return;
+  }
+  drafts->clear();
+  if (!model_.has_dflash() || cache.dflash == nullptr || max_drafts == 0) {
+    return;
+  }
+  DflashCache& d = *cache.dflash;
+  const DeviceDflash& w = model_.dflash();
+  const auto& c = w.config;
+  // `position` is the anchor's position (the next token after the processed
+  // prefix); the context holds every processed feature, and the draft block
+  // starts at the anchor.
+  if (!d.valid || d.valid_to != position || c.head_dim != 128 ||
+      c.block_size < 2 || position + c.block_size > max_context_) {
+    return;
+  }
+  const std::uint32_t block = c.block_size;
+  std::vector<std::uint32_t> tokens(block, c.mask_token_id);
+  tokens[0] = anchor;
+  HIP_CHECK(hipMemcpyAsync(dflash_tokens_, tokens.data(),
+                           block * sizeof(std::uint32_t), hipMemcpyHostToDevice,
+                           stream_));
+  ggml::LaunchBatchedEmbeddingLookup(model_.token_embd().data,
+                                     model_.token_embd().type, dflash_tokens_,
+                                     x_, block, c.hidden_size, stream_);
+  Scale(x_, c.embedding_scale, x_, std::size_t{block} * c.hidden_size, stream_);
+  const float q_scale = 1.0F / std::sqrt(static_cast<float>(c.head_dim));
+  for (std::uint32_t l = 0; l < c.num_layers; ++l) {
+    const DeviceDflashLayer& layer = w.layers[l];
+    RmsNorm(x_, layer.attn_norm.f32(), h_, block, c.hidden_size, c.rms_eps,
+            stream_);
+    ProjectDflash(layer.attn_q, h_, block, q_);
+    ProjectDflash(layer.attn_k, h_, block, k_);
+    ProjectDflash(layer.attn_v, h_, block, v_);
+    DflashQPost(q_, layer.attn_q_norm.f32(), dflash_inv_freq_, block,
+                c.num_heads, c.head_dim, position, c.rms_eps, q_scale, stream_);
+    DflashKVPost(k_, v_, layer.attn_k_norm.f32(), dflash_inv_freq_,
+                 d.block_k[l], d.block_v[l], block, c.num_kv_heads, c.head_dim,
+                 position, 0, c.rms_eps, true, stream_);
+    DflashAttention(q_, d.k[l], d.v[l], d.block_k[l], d.block_v[l], attn_,
+                    block, c.num_heads, c.num_kv_heads, c.head_dim, position,
+                    c.sliding_window, d.ring, stream_);
+    ProjectDflash(layer.attn_output, attn_, block, o_);
+    DflashAdd(x_, o_, x_, std::size_t{block} * c.hidden_size, stream_);
+    RmsNorm(x_, layer.ffn_norm.f32(), h_, block, c.hidden_size, c.rms_eps,
+            stream_);
+    ProjectDflash(layer.ffn_gate, h_, block, gate_);
+    ProjectDflash(layer.ffn_up, h_, block, up_);
+    DflashSiluMul(gate_, up_, act_, std::size_t{block} * c.intermediate_size,
+                  stream_);
+    ProjectDflash(layer.ffn_down, act_, block, o_);
+    DflashAdd(x_, o_, x_, std::size_t{block} * c.hidden_size, stream_);
+  }
+  RmsNorm(x_, w.output_norm.f32(), h_, block, c.hidden_size, c.rms_eps,
+          stream_);
+  ProjectDflash(model_.output(), h_, block, logits_);
+  const std::uint32_t vocab = model_.vocab_size();
+  if (const float cap = model_.config().final_logit_softcap; cap > 0.0F) {
+    Softcap(logits_, std::size_t{block} * vocab, cap, stream_);
+  }
+  const auto host = ReadLogits(block);
+  const std::size_t limit =
+      std::min<std::size_t>(max_drafts, static_cast<std::size_t>(block - 1));
+  drafts->reserve(limit);
+  for (std::size_t row = 1; row <= limit; ++row) {
+    const float* scores = host.data() + row * vocab;
+    const auto best = std::max_element(scores, scores + vocab);
+    drafts->push_back(static_cast<std::uint32_t>(best - scores));
   }
 }
 
