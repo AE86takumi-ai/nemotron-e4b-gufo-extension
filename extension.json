@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "nemotron_e4b",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "api_version": ">= 0.3.20",
   "entry": "nemotron_e4b_register",
   "registration_target": "gufo_nemotron_e4b",

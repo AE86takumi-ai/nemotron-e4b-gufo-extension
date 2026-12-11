@@ -1,8 +1,10 @@
 # DFlash for Nemotron 3.5 Bolt E4B
 
-Status: implemented in the 0.4.0 extension. Greedy serial serving and
-`gufo prompt` use the E4B DFlash drafter; the target verifies every proposal,
-so the output stays the target's greedy sequence.
+Status: implemented in the 0.4.x extension. Greedy serving and `gufo prompt`
+use the E4B DFlash drafter; the target verifies every proposal, so the output
+stays the target's greedy sequence. Concurrent greedy requests use the serial
+DFlash plan; the 0.4.1 fix made that path use the drafter instead of falling
+back to autoregressive decode.
 
 ## Artifact
 
@@ -60,12 +62,24 @@ embedding, and the target's final logit softcap is applied to the draft logits.
 
 - Greedy only. Sampled decoding keeps the normal path; lossless sampled
   proposals are not implemented.
-- Serial HTTP sessions and `gufo prompt`. The batched scheduler uses the
-  ordinary per-session decode path.
+- One session drafts at a time. Concurrent greedy requests use the serial
+  DFlash plan; the autoregressive path batches up to eight sessions. A batched
+  DFlash block path is not implemented, so C4 DFlash does not share a decode
+  forward.
 - The draft context is not part of the session snapshot. A restored session
   starts without it and needs a full prefill before DFlash can prime again;
   prefix reuse still works, it just decodes without DFlash for that request.
 - Prompt lookup remains available and is the fallback when DFlash cannot run.
+
+## Measured behavior
+
+On an idle gfx1151 host (2026-12-10, Gufo `b40a209`), C1 copy decode is
++243.8% at 2K and +244.7% at 12K with 99.1% acceptance; C1 prose decode is
+-31.2% and -35.1% with 15-17% acceptance, and prefill is about 16% slower in
+every DFlash row. At C4 the AR path batches four sessions while DFlash uses
+the serial plan: the aggregate is +7.3% on 2K copy, -5.5% on 12K copy and
+49-71% slower on prose. The full tables, prompts and provenance are in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## Tests
 

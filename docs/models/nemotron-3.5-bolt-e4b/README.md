@@ -42,8 +42,12 @@ Greedy DFlash uses the optional 381 MiB
   --dflash-model models/nemotron-e4b/dflash-NVIDIA-Nemotron-3.5-Bolt-E4B-Q8_0.gguf
 ```
 
-DFlash is greedy-only and text-only; the target verifies every proposal. See
-[DFLASH.md](DFLASH.md) for the block layout, constraints and tests.
+DFlash is greedy-only and text-only; the target verifies every proposal. On a
+copy workload C1 decode is about 3.4x faster with 99.1% acceptance, while
+generic prose is slower. Concurrent requests use the serial DFlash plan, so C4
+is only +7.3% on 2K copy and -5.5% on 12K copy; the autoregressive path batches
+four sessions. See [DFLASH.md](DFLASH.md) and [benchmarks](BENCHMARKS.md) for
+the block layout, constraints and numbers.
 
 ## What the model does
 

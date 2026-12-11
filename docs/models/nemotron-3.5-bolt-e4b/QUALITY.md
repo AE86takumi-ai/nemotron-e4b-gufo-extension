@@ -31,8 +31,9 @@
   rows: the chat-prompt test accepts 7/7 proposals
   (`nemotron-e4b.dflash_forward`). The on/off HTTP check matches 64 greedy
   tokens token for token with 56/56 proposals accepted
-  (`tools/e4b_dflash_check.py`). No timing is retained from the ComfyUI-busy
-  host.
+  (`tools/e4b_dflash_check.py`). The 0.4.1 serial-plan fix makes concurrent
+  greedy requests use the drafter; C1/C4 measurements are in
+  [BENCHMARKS.md](BENCHMARKS.md).
 - Root attention, kernel and projection operator tests pass after the
   shared quant-row and tensor-map changes.
 - Thinking-off first-token HTTP distributions match llama-server `8b8662c3`

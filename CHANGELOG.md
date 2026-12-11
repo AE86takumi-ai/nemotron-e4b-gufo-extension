@@ -3,6 +3,22 @@
 Notable user-facing changes are recorded here. Versions follow `version` in
 [extension.json](extension.json).
 
+## 0.4.1 (2026-12-10)
+
+Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
+
+### Bug Fixes
+
+* **DFlash concurrency:** concurrent greedy requests now use the serial DFlash
+  plan. Before, the batched scheduler fell back to autoregressive decode, so
+  the requests paid the DFlash prefill cost without using the drafter. The
+  first-token advance primes the draft context, and DFlash advertises only its
+  serial execution plan. C1 copy decode is +243.8% at 2K and +244.7% at 12K
+  with 99.1% acceptance; C4 copy is +7.3% at 2K and -5.5% at 12K because the
+  four sessions are serialized, and prose is slower at both widths. Full
+  tables and provenance are in
+  [BENCHMARKS.md](docs/models/nemotron-3.5-bolt-e4b/BENCHMARKS.md).
+
 ## 0.4.0 (2026-12-10)
 
 Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
