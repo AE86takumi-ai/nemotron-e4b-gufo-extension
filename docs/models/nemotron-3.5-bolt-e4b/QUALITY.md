@@ -23,6 +23,9 @@
   768-hidden E4B tower (`nemotron-e4b.vision_encoder`).
 - Image sessions distinguish two fixture images and keep their spans through
   snapshots and prefill chunk boundaries (`nemotron-e4b.vision_session`).
+- Greedy prompt lookup keeps the exact serial token sequence: on a repeated
+  passage the on/off HTTP runs match token for token, and the on run proposed
+  and accepted 52 copies (`tools/e4b_prompt_lookup_check.py`).
 - Root attention, kernel and projection operator tests pass after the
   shared quant-row and tensor-map changes.
 - Thinking-off first-token HTTP distributions match llama-server `8b8662c3`

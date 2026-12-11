@@ -36,6 +36,17 @@
         "nemotron-e4b"
       ],
       "help": "Soft tokens per image: 70, 140, 280, 560 or 1120 (default: 280)"
+    },
+    {
+      "name": "--prompt-lookup",
+      "type": "string",
+      "commands": [
+        "serve"
+      ],
+      "providers": [
+        "nemotron-e4b"
+      ],
+      "help": "Prompt-lookup copies for greedy decode: on or off (default: on)"
     }
   ],
   "targets": {

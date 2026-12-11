@@ -25,6 +25,8 @@ with the GGUF file name when a model does not load.
 - `gufo prompt` and `gufo bench` through the extension's drivers.
 - Batched decode shares one segmented forward across 2–8 sessions; each
   session keeps its own positions, KV state and sampler.
+- Greedy serial serving uses prompt-lookup copies by default; `--prompt-lookup
+  off` disables them. Batched requests keep the one-token-per-session path.
 - The E4B path uses per-layer embeddings, KV-shared tail layers and a pruned
   shared tail for single-logit prefill passes.
 
@@ -97,7 +99,8 @@ were measured on Gufo `9050789a`; the extension is pinned to v0.41.0.
   not loaded automatically unless the sidecar is beside the target.
 - No MTP: there is no E4B `gemma4-assistant` drafter. NVIDIA publishes a DFlash
   drafter for E4B; the extension does not implement that speculative path.
-- No prompt lookup or cross-request prefix reuse for E4B.
+- Prompt lookup is serial greedy only; batched requests do not use it.
+- No cross-request prefix reuse for E4B.
 - The extension advertises only `nemotron-3.5-bolt-e4b`; the 31B, 31B QAT and
   26B-A4B model cards, options and model-backed tests are not part of this
   release.
@@ -133,7 +136,9 @@ for fixes on the same pin.
 Test executables link Gufo's public implementation targets
 (`gufo_ext_core`, `gufo_ext_cache`, `gufo_ext_hip`). The E4B text checks read
 `GUFO_GEMMA4_GGUF`; the vision checks read `GUFO_GEMMA4_MODEL` and
-`GUFO_GEMMA4_MMPROJ`. Tests skip without their model; host tests need none.
+`GUFO_GEMMA4_MMPROJ`; the prompt-lookup HTTP check is
+`tools/e4b_prompt_lookup_check.py`. Tests skip without their model; host tests
+need none.
 
 ## License
 

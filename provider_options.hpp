@@ -34,7 +34,8 @@ inline void ApplyProviderOptions(const ext::ParsedOptions& given,
 
 /// The soft-token budget per image (`--image-tokens`, default 280). Throws
 /// std::invalid_argument for a budget the checkpoint does not support.
-[[nodiscard]] inline std::uint32_t ImageTokens(const ext::ParsedOptions& given) {
+[[nodiscard]] inline std::uint32_t ImageTokens(
+    const ext::ParsedOptions& given) {
   const auto* tokens = ext::FindOption<std::int64_t>(given, "--image-tokens");
   if (tokens == nullptr) {
     return vision::kDefaultSoftTokens;
@@ -45,6 +46,18 @@ inline void ApplyProviderOptions(const ext::ParsedOptions& given,
         "--image-tokens must be 70, 140, 280, 560 or 1120");
   }
   return static_cast<std::uint32_t>(*tokens);
+}
+
+/// Whether greedy prompt lookup is enabled (`--prompt-lookup`, default on).
+[[nodiscard]] inline bool PromptLookupEnabled(const ext::ParsedOptions& given) {
+  const auto* value = ext::FindOption<std::string>(given, "--prompt-lookup");
+  if (value == nullptr || *value == "on") {
+    return true;
+  }
+  if (*value == "off") {
+    return false;
+  }
+  throw std::invalid_argument("--prompt-lookup must be on or off");
 }
 
 }  // namespace gufo::models::gemma4

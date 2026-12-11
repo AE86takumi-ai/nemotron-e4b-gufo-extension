@@ -16,6 +16,10 @@ Built on Gufo v0.41.0 (`06aea4c2`); needs extension API 0.3.20 or later.
   image. `--image-tokens` selects 70, 140, 280, 560 or 1120 soft tokens
   (default 280). The scalar vision reference, the GPU encoder test and the
   image-session test run with the E4B suite.
+* **Prompt lookup:** greedy serial serving proposes copies from the request's
+  own history and verifies them against the target. It is on by default;
+  `--prompt-lookup off` disables it. Batched decoding keeps its one-token
+  path. The HTTP check compares the on/off token sequences exactly.
 
 ## 0.3.0 (2026-12-10)
 

@@ -3,6 +3,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@
 #include "continuation_adapter.hpp"
 #include "e4b/chat_template.hpp"
 #include "engine.hpp"
+#include "prompt_lookup.hpp"
 #include "provider_options.hpp"
 #include "text_contract.hpp"
 #include "vision/encoder.hpp"
@@ -120,6 +122,16 @@ public:
   [[nodiscard]] Session& session() const { return *session_; }
 
   /// The current request's images; their embeddings are encoded on first use.
+  void BeginRequestLookup() { lookup_.BeginRequest(); }
+  [[nodiscard]] lookup::PromptLookup<TokenId>& lookup() noexcept {
+    return lookup_;
+  }
+  [[nodiscard]] ext::TextRunnerNgramRows& ngram_rows() noexcept {
+    return ngram_rows_;
+  }
+  [[nodiscard]] ext::TextRunnerNgramRows ngram_rows() const noexcept {
+    return ngram_rows_;
+  }
   void SetImages(std::shared_ptr<const vision::Prompt> prompt) {
     if (prompt != images_) {
       images_ = std::move(prompt);
@@ -151,6 +163,8 @@ private:
   std::shared_ptr<const sampling::ReasoningBudget> thought_budget_;
   std::map<std::size_t, std::shared_ptr<const vision::Encoder::Embedding>>
       embeddings_;
+  lookup::PromptLookup<TokenId> lookup_;
+  ext::TextRunnerNgramRows ngram_rows_;
 };
 
 State& Get(ext::TextRunnerState& state) {
@@ -181,10 +195,12 @@ public:
   Runner(std::shared_ptr<Model> model, std::uint32_t max_context,
          std::uint32_t ring, const std::string& artifact_fingerprint,
          const std::string& mtp_fingerprint,
-         std::shared_ptr<vision::Encoder> vision, std::uint32_t image_tokens)
+         std::shared_ptr<vision::Encoder> vision, std::uint32_t image_tokens,
+         bool prompt_lookup)
       : model_(std::move(model)),
         vision_(std::move(vision)),
         image_tokens_(image_tokens),
+        prompt_lookup_(prompt_lookup),
         max_context_(max_context) {
     if (!artifact_fingerprint.empty()) {
       component_identity_ = CompatibilityIdentity(
@@ -278,7 +294,7 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                .multi_token_decode = model_->HasMtp(),
+                .multi_token_decode = model_->HasMtp() || prompt_lookup_,
                 .batched_multi_token_decode = model_->HasMtp(),
                 .batched_multi_token_decode_max_width = 8,
                 .prefix_reuse = !model_->config().HasPle(),
@@ -496,12 +512,16 @@ public:
     }
     // A fully reused prompt decodes without a Sync; it still starts a request.
     session.BeginRequest();
+    Get(state).BeginRequestLookup();
   }
 
   [[nodiscard]] ext::TextPrefillStep Prefill(
       ext::TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens) const override {
     auto& gemma = Get(state);
+    if (offset == 0) {
+      gemma.BeginRequestLookup();
+    }
     const std::size_t end = StepEnd(gemma, prompt, offset, max_input_tokens);
     // A step that ends the model prompt short of the request's (a checkpoint
     // or the boundary before the generation prompt) evaluates the pool's
@@ -542,6 +562,9 @@ public:
       std::span<const std::size_t> boundaries,
       const InPassConsumer& consume) const override {
     auto& gemma = Get(state);
+    if (offset == 0) {
+      gemma.BeginRequestLookup();
+    }
     // One boundary per pass (max_in_pass_checkpoints keeps its default).
     if (!consume || boundaries.size() != 1) {
       throw std::logic_error("invalid Gemma 4 in-pass checkpoint request");
@@ -619,7 +642,14 @@ public:
     auto& session = Get(state).session();
     // Select-and-advance samples Logits(), which only predicts the next
     // token while no emitted token is pending.
-    if (!model_->HasMtp() || (max_tokens == 1 && !session.HasPendingToken())) {
+    if (!model_->HasMtp()) {
+      if (prompt_lookup_ && max_tokens > 1 && !session.HasPendingToken() &&
+          sampler.config().temperature == 0.0F && session.Images().empty()) {
+        return DecodeLookup(state, max_tokens, sampler);
+      }
+      return TextModelRunner::DecodeStep(state, max_tokens, sampler);
+    }
+    if (max_tokens == 1 && !session.HasPendingToken()) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     if (session.Position() >= max_context_) {
@@ -639,6 +669,107 @@ public:
     AppendTokens(decoded, state.stop_at_eos(), &step);
     Count(before, session.Statistics(), &step);
     return step;
+  }
+
+  [[nodiscard]] ext::TextDecodeStep DecodeLookup(
+      ext::TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler) const {
+    auto& gemma = Get(state);
+    auto& session = gemma.session();
+    auto selection = SelectNext(state, sampler);
+    if (selection.stop) {
+      ext::TextDecodeStep step;
+      step.stop = true;
+      step.terminal_logprobs = std::move(selection.logprobs);
+      return step;
+    }
+    const auto anchor = EngineToken(selection.token);
+    const auto history = session.Tokens();
+    const std::size_t history_size = history.size();
+    const std::size_t pos = session.Position();
+    const bool first = !gemma.lookup().Step(pos);
+    gemma.lookup().Extend(history);
+    const std::array<TokenId, 1> tail{anchor};
+    const auto match =
+        first ? lookup::PromptLookup<TokenId>::Match{}
+              : gemma.lookup().Find(history, tail,
+                                    lookup::PromptLookup<TokenId>::kMinMatch);
+    const std::size_t indexed = gemma.lookup().IndexedTokens();
+    const std::size_t available =
+        match.start < indexed ? indexed - match.start : 0;
+    std::vector<TokenId> proposals;
+    for (std::size_t i = 0; i < std::min(max_tokens - 1, available); ++i) {
+      const TokenId token = history[match.start + i];
+      if (model_->IsStopToken(token)) {
+        break;
+      }
+      proposals.push_back(token);
+    }
+    if (match.length == 0 || proposals.empty()) {
+      std::string error;
+      if (!session.Evaluate(anchor, &error)) {
+        throw std::runtime_error("Gemma 4 decode failed: " + error);
+      }
+      sampler.Accept(selection.token);
+      ext::TextDecodeStep step;
+      step.selections.push_back(std::move(selection));
+      return step;
+    }
+    std::vector<TokenId> eval;
+    eval.reserve(proposals.size() + 1);
+    eval.push_back(anchor);
+    eval.insert(eval.end(), proposals.begin(), proposals.end());
+    std::vector<float> logits;
+    std::string error;
+    if (!session.EvaluateAll(eval, &logits, &error)) {
+      throw std::runtime_error("Gemma 4 prompt lookup failed: " + error);
+    }
+    sampler.Accept(selection.token);
+    ext::TextDecodeStep step;
+    step.selections.push_back(std::move(selection));
+    const std::size_t vocab = model_->VocabSize();
+    std::size_t accepted = 0;
+    for (std::size_t i = 0; i < proposals.size(); ++i) {
+      const auto row = std::span<const float>(logits).subspan(i * vocab, vocab);
+      const auto best = std::max_element(row.begin(), row.end());
+      const auto target = static_cast<TokenId>(best - row.begin());
+      if (target != proposals[i]) {
+        break;
+      }
+      if (model_->IsStopToken(proposals[i])) {
+        step.stop = true;
+        break;
+      }
+      sampler.Accept(proposals[i]);
+      step.selections.push_back(
+          {.stop = false,
+           .token = proposals[i],
+           .piece = model_->TokenText(proposals[i]),
+           .logprobs = sampling::CollectLogprobs(row, proposals[i],
+                                                 sampler.config().logprobs)});
+      ++accepted;
+    }
+    step.lookup_tokens = proposals.size();
+    step.lookup_accepted_tokens = accepted;
+    gemma.lookup().Observe(match.start, proposals.size(), accepted);
+    gemma.ngram_rows().rows += proposals.size() + 1;
+    gemma.ngram_rows().dedup_rows += accepted;
+    if (accepted < proposals.size()) {
+      const auto current = session.Tokens();
+      std::vector<TokenId> keep(
+          current.begin(), current.begin() + static_cast<std::ptrdiff_t>(
+                                                 history_size + 1 + accepted));
+      if (!session.Sync(keep, &error)) {
+        throw std::runtime_error("Gemma 4 prompt lookup rewind failed: " +
+                                 error);
+      }
+    }
+    return step;
+  }
+
+  [[nodiscard]] ext::TextRunnerNgramRows NgramRows(
+      const ext::TextRunnerState& state) const override {
+    return Get(state).ngram_rows();
   }
 
   void AdvanceBatch(
@@ -904,6 +1035,7 @@ private:
   std::shared_ptr<Model> model_;
   std::shared_ptr<vision::Encoder> vision_;
   std::uint32_t image_tokens_;
+  bool prompt_lookup_{true};
   std::uint32_t max_context_;
   cache::Identity component_identity_;
   std::size_t thought_header_{0};
@@ -994,10 +1126,12 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
       .min_draft_tokens = speculative.min_draft_tokens,
   };
   std::uint32_t image_tokens = 0;
+  bool prompt_lookup = true;
   try {
     model_options.draft_policy = ParseDraftPolicy(speculative.draft_policy);
     ApplyProviderOptions(options.provider_options, model_options);
     image_tokens = ImageTokens(options.provider_options);
+    prompt_lookup = PromptLookupEnabled(options.provider_options);
   } catch (const std::invalid_argument& e) {
     SetError(error, e.what());
     return nullptr;
@@ -1058,7 +1192,7 @@ std::shared_ptr<ext::TextModelRunner> CreateGemma4TextRunner(
     const auto ring = static_cast<std::uint32_t>(model->SessionRingSlots());
     return std::make_shared<Runner>(std::move(model), max_context, ring,
                                     artifact, draft, std::move(vision),
-                                    image_tokens);
+                                    image_tokens, prompt_lookup);
   } catch (const std::exception& e) {
     SetError(error, e.what());
     return nullptr;
